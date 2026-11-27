@@ -89,14 +89,21 @@ def autotag(text: str, existing: list[dict]) -> str | None:
 
 
 def note_fields(filename: str, text: str) -> dict:
-    """The title/tags/meta we store for a note, read from its file contents."""
+    """The title/tags/meta/collection/pinned we store for a note, read from its
+    file contents. HTML has no frontmatter, so it can't declare the last two."""
     if is_markdown(filename):
         _, body = frontmatter.split_frontmatter(text)
         fields, _ = frontmatter.parse(
             text, fallback_title=titles.derive(filename, body)
         )
         return fields
-    return {"title": titles.derive(filename, text), "tags": [], "meta": {}}
+    return {
+        "title": titles.derive(filename, text),
+        "tags": [],
+        "meta": {},
+        "collection": None,
+        "pinned": False,
+    }
 
 
 def with_defaults(note: dict) -> dict:
