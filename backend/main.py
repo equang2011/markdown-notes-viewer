@@ -16,16 +16,12 @@ import auth
 import frontmatter
 import tagger
 import titles
+from config import BASE_DIR, UPLOADS_DIR
+from notefields import ALLOWED_EXTENSIONS, is_markdown, note_fields
 
-BASE_DIR = Path(__file__).parent
-
-# On Railway, mount a Volume and set UPLOADS_DIR to its mount path so
-# notes survive redeploys. Defaults to a local folder for dev.
-UPLOADS_DIR = Path(os.environ.get("UPLOADS_DIR", BASE_DIR / "uploads"))
 METADATA_FILE = UPLOADS_DIR / "notes.json"
 STATIC_DIR = BASE_DIR / "static"
 
-UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 if not METADATA_FILE.exists():
     METADATA_FILE.write_text("[]", encoding="utf-8")
 
@@ -52,13 +48,7 @@ def write_metadata(notes: list[dict]) -> None:
     METADATA_FILE.write_text(json.dumps(notes, indent=2), encoding="utf-8")
 
 
-ALLOWED_EXTENSIONS = (".md", ".html", ".htm")
-MARKDOWN_EXTENSIONS = (".md",)
 DELETE_PASSWORD = os.environ.get("DELETE_PASSWORD", "")
-
-
-def is_markdown(filename: str) -> bool:
-    return filename.lower().endswith(MARKDOWN_EXTENSIONS)
 
 
 def known_tags(notes: list[dict]) -> list[str]:
@@ -86,24 +76,6 @@ def autotag(text: str, existing: list[dict]) -> str | None:
 
     block = {k: v for k, v in suggestion.items() if v}
     return frontmatter.dump(block, body) if block else None
-
-
-def note_fields(filename: str, text: str) -> dict:
-    """The title/tags/meta/collection/pinned we store for a note, read from its
-    file contents. HTML has no frontmatter, so it can't declare the last two."""
-    if is_markdown(filename):
-        _, body = frontmatter.split_frontmatter(text)
-        fields, _ = frontmatter.parse(
-            text, fallback_title=titles.derive(filename, body)
-        )
-        return fields
-    return {
-        "title": titles.derive(filename, text),
-        "tags": [],
-        "meta": {},
-        "collection": None,
-        "pinned": False,
-    }
 
 
 def with_defaults(note: dict) -> dict:
