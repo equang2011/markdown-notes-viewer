@@ -19,7 +19,7 @@ SITE_PASSWORD = os.environ.get("SITE_PASSWORD", "")
 
 COOKIE_NAME = "notes_session"
 COOKIE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
-PROTECTED_PREFIXES = ("/notes", "/tags")
+PROTECTED_PREFIXES = ("/notes", "/tags", "/collections")
 
 # A PIN is easy to guess, so slow guessing down: after MAX_FAILURES wrong tries
 # an address is locked out for LOCKOUT_SECONDS. In memory, so a restart resets

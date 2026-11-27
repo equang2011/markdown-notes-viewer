@@ -1,7 +1,8 @@
-import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 
@@ -10,20 +11,23 @@ load_dotenv()
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 import auth
+import db
 import frontmatter
 import tagger
 import titles
 from config import BASE_DIR, UPLOADS_DIR
-from notefields import ALLOWED_EXTENSIONS, is_markdown, note_fields
+from notefields import ALLOWED_EXTENSIONS, is_markdown
 
-METADATA_FILE = UPLOADS_DIR / "notes.json"
 STATIC_DIR = BASE_DIR / "static"
+DELETE_PASSWORD = os.environ.get("DELETE_PASSWORD", "")
+MAX_SLUG_LENGTH = 60
 
-if not METADATA_FILE.exists():
-    METADATA_FILE.write_text("[]", encoding="utf-8")
+db.init()
+db.sync_from_disk(UPLOADS_DIR)
 
 app = FastAPI(title="Markdown Notes Viewer")
 
@@ -40,37 +44,34 @@ app.add_middleware(
 )
 
 
-def read_metadata() -> list[dict]:
-    return json.loads(METADATA_FILE.read_text(encoding="utf-8"))
+class ComposeBody(BaseModel):
+    content: str
+    collection: str | None = None
 
 
-def write_metadata(notes: list[dict]) -> None:
-    METADATA_FILE.write_text(json.dumps(notes, indent=2), encoding="utf-8")
+class EditBody(BaseModel):
+    content: str
 
 
-DELETE_PASSWORD = os.environ.get("DELETE_PASSWORD", "")
+class PatchBody(BaseModel):
+    """Only the keys actually sent are applied (see model_fields_set), so
+    `{"collection": null}` unfiles a note while `{}` changes nothing."""
+
+    collection: str | None = None
+    pinned: bool = False
 
 
-def known_tags(notes: list[dict]) -> list[str]:
-    seen: list[str] = []
-    for note in notes:
-        for tag in note.get("tags") or []:
-            if tag not in seen:
-                seen.append(tag)
-    return seen
-
-
-def autotag(text: str, existing: list[dict]) -> str | None:
+def autotag(text: str, known_tags: list[str]) -> str | None:
     """Prepend an LLM-suggested frontmatter block to an untagged markdown note.
 
-    Returns the rewritten text, or None to leave the note exactly as uploaded —
+    Returns the rewritten text, or None to leave the note exactly as written —
     which is also what happens on any gateway failure.
     """
     fields, body = frontmatter.split_frontmatter(text)
     if fields:
         return None  # the note already declares its own metadata; don't touch it
 
-    suggestion = tagger.suggest(body, known_tags(existing))
+    suggestion = tagger.suggest(body, known_tags)
     if suggestion is None:
         return None
 
@@ -78,35 +79,101 @@ def autotag(text: str, existing: list[dict]) -> str | None:
     return frontmatter.dump(block, body) if block else None
 
 
-def with_defaults(note: dict) -> dict:
-    """Notes uploaded before frontmatter support have no title/tags/meta."""
-    return {
-        **note,
-        "title": note.get("title") or titles.from_filename(note["filename"]),
-        "tags": note.get("tags") or [],
-        "meta": note.get("meta") or {},
-    }
+# --- files -------------------------------------------------------------------
+
+
+def write_file_atomic(path: Path, data: bytes) -> None:
+    """Replace `path` in one step, so a crash can't leave half a note behind."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def unique_path(name: str) -> Path:
+    """Where a new note called `name` can go without replacing another.
+
+    Only the final component of `name` is used, so a crafted upload filename
+    can't land outside UPLOADS_DIR. Write to the result before the next
+    `await`, or another request could be handed the same path.
+    """
+    path = UPLOADS_DIR / Path(name).name
+    if not path.exists():
+        return path
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    candidate = path.with_name(f"{path.stem}-{timestamp}{path.suffix}")
+    attempt = 2
+    while candidate.exists():  # same name twice within a second
+        candidate = path.with_name(f"{path.stem}-{timestamp}-{attempt}{path.suffix}")
+        attempt += 1
+    return candidate
+
+
+def slugify(title: str | None) -> str:
+    slug = re.sub(r"[\W_]+", "-", (title or "").lower()).strip("-")
+    return slug[:MAX_SLUG_LENGTH].rstrip("-") or "untitled"
+
+
+def find_note(filename: str) -> tuple[dict, Path]:
+    """The index row and file path for `filename`, or a 404.
+
+    Routes come through here before touching the disk: only a name already in the
+    index reaches the filesystem, which is what blocks path traversal.
+    """
+    note = db.get(filename)
+    if note is None:
+        raise HTTPException(status_code=404, detail="Note not found")
+
+    path = UPLOADS_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Note file missing on disk")
+    return note, path
+
+
+def read_for_rewrite(path: Path) -> str:
+    """A note's text, for callers that will write it back. Decoding loosely here
+    would permanently replace any bytes that aren't UTF-8."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(
+            status_code=400,
+            detail="This note isn't valid UTF-8, so the app won't rewrite it",
+        )
+
+
+def encode_text(text: str) -> bytes:
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise HTTPException(
+            status_code=400, detail="Note contains characters that can't be saved"
+        )
+
+
+def create_note(name: str, text: str, data: bytes) -> dict:
+    """Store a new note: the file first, then the index."""
+    path = unique_path(name)
+    write_file_atomic(path, data)
+    db.upsert(path.name, text)
+    return db.get(path.name)
+
+
+def check_password(password: str) -> None:
+    if not DELETE_PASSWORD or password != DELETE_PASSWORD:
+        raise HTTPException(status_code=401, detail="Invalid password")
+
+
+# --- routes ------------------------------------------------------------------
 
 
 @app.post("/notes")
 async def upload_note(file: UploadFile = File(...)):
-    if not file.filename.lower().endswith(ALLOWED_EXTENSIONS):
+    name = Path(file.filename or "").name
+    if Path(name).suffix.lower() not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Only .md and .html files are allowed")
 
-    dest_path = UPLOADS_DIR / file.filename
-    if dest_path.exists():
-        stem, suffix = dest_path.stem, dest_path.suffix
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-        dest_path = UPLOADS_DIR / f"{stem}-{timestamp}{suffix}"
-
     contents = await file.read()
-    notes = read_metadata()
-
-    note = {
-        "filename": dest_path.name,
-        "uploaded_at": datetime.now(timezone.utc).isoformat(),
-        "size_bytes": len(contents),
-    }
 
     # Frontmatter lives in the stored file, which stays the source of truth; the
     # block is stripped again when the note is served.
@@ -114,66 +181,114 @@ async def upload_note(file: UploadFile = File(...)):
         text = contents.decode("utf-8")
         decoded = True
     except UnicodeDecodeError:
-        # Still good enough to pull a title out of; never written back.
+        # Still good enough to index; never written back.
         text = contents.decode("utf-8", errors="replace")
         decoded = False
 
-    if decoded and is_markdown(dest_path.name):
+    if decoded and is_markdown(name):
         # Blocking gateway call — keep it off the event loop.
-        tagged = await run_in_threadpool(autotag, text, notes)
+        tagged = await run_in_threadpool(autotag, text, db.known_tags())
         if tagged is not None:
             text = tagged
             contents = text.encode("utf-8")
-            note["size_bytes"] = len(contents)
-    note.update(note_fields(dest_path.name, text))
 
-    dest_path.write_bytes(contents)
+    return create_note(name, text, contents)
 
-    # Re-read rather than reusing the copy from before the tagging call, which
-    # may have blocked for several seconds.
-    notes = read_metadata()
-    notes.append(note)
-    write_metadata(notes)
 
-    return note
+@app.post("/notes/compose")
+async def compose_note(body: ComposeBody):
+    """Create a markdown note from text typed into the app."""
+    text = body.content
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="Write something before saving")
+    encode_text(text)
+
+    _, markdown = frontmatter.split_frontmatter(text)
+    name = f"{slugify(titles.from_markdown(markdown))}.md"
+
+    tagged = await run_in_threadpool(autotag, text, db.known_tags())
+    if tagged is not None:
+        text = tagged
+
+    # After tagging: adding frontmatter first would make the note look tagged.
+    collection = (body.collection or "").strip()
+    if collection:
+        text = frontmatter.set_fields(text, {"collection": collection})
+
+    return create_note(name, text, encode_text(text))
 
 
 @app.get("/notes")
-async def list_notes(tag: str | None = Query(default=None)):
-    notes = [with_defaults(n) for n in read_metadata()]
-    if tag:
-        notes = [n for n in notes if tag in n["tags"]]
-    return sorted(notes, key=lambda n: n["uploaded_at"], reverse=True)
+async def list_notes(
+    tag: str | None = None,
+    collection: str | None = None,
+    q: str | None = None,
+    sort: Literal["updated", "created", "title"] = "updated",
+):
+    return db.list_notes(tag=tag, collection=collection, q=q, sort=sort)
 
 
 @app.get("/tags")
 async def list_tags():
     """Every tag in use, with how many notes carry it."""
-    counts: dict[str, int] = {}
-    for note in read_metadata():
-        for tag in note.get("tags") or []:
-            counts[tag] = counts.get(tag, 0) + 1
-    return [
-        {"tag": tag, "count": count}
-        for tag, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
-    ]
+    return db.list_tags()
+
+
+@app.get("/collections")
+async def list_collections():
+    return db.list_collections()
 
 
 @app.get("/notes/{filename}")
 async def get_note(filename: str):
-    notes = read_metadata()
-    note = next((n for n in notes if n["filename"] == filename), None)
-    if note is None:
-        raise HTTPException(status_code=404, detail="Note not found")
-
-    file_path = UPLOADS_DIR / filename
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="Note file missing on disk")
-
-    content = file_path.read_text(encoding="utf-8")
+    note, path = find_note(filename)
+    content = path.read_text(encoding="utf-8", errors="replace")
     if is_markdown(filename):
         _, content = frontmatter.split_frontmatter(content)
-    return {**with_defaults(note), "content": content}
+    return {**note, "content": content}
+
+
+@app.get("/notes/{filename}/raw")
+async def get_raw_note(filename: str):
+    """The whole file, frontmatter included. This is what the editor loads."""
+    _, path = find_note(filename)
+    return {"filename": filename, "content": read_for_rewrite(path)}
+
+
+@app.put("/notes/{filename}")
+async def edit_note(filename: str, body: EditBody):
+    """Replace a markdown note's file. Never auto-tags: the author is in charge
+    of the frontmatter once the note exists."""
+    _, path = find_note(filename)
+    if not is_markdown(filename):
+        raise HTTPException(status_code=400, detail="Only .md notes can be edited")
+
+    write_file_atomic(path, encode_text(body.content))
+    db.upsert(filename, body.content)
+    return db.get(filename)
+
+
+@app.patch("/notes/{filename}")
+async def patch_note(filename: str, body: PatchBody):
+    """File or pin a note. These organize it rather than edit it, so
+    `updated_at` doesn't move and an unpinned note returns to where it was."""
+    _, path = find_note(filename)
+    updates = {key: getattr(body, key) for key in body.model_fields_set}
+    if "collection" in updates:
+        updates["collection"] = (updates["collection"] or "").strip() or None
+
+    if updates and is_markdown(filename):
+        original = read_for_rewrite(path)
+        text = frontmatter.set_fields(original, updates)
+        if text != original:
+            write_file_atomic(path, encode_text(text))
+        db.upsert(filename, text, touch=False)
+    elif updates:
+        # HTML has no frontmatter: the index is the only place to keep these.
+        text = path.read_bytes().decode("utf-8", errors="replace")
+        db.upsert(filename, text, touch=False, html_overrides=updates)
+
+    return db.get(filename)
 
 
 @app.post("/notes/{filename}/retag")
@@ -183,66 +298,45 @@ async def retag_note(filename: str, password: str = Query(...)):
     Unlike upload, a gateway failure is an error here: the caller asked for tags
     and should be told they didn't happen. The note is left untouched.
     """
-    if not DELETE_PASSWORD or password != DELETE_PASSWORD:
-        raise HTTPException(status_code=401, detail="Invalid password")
+    check_password(password)
 
     if not is_markdown(filename):
         raise HTTPException(status_code=400, detail="Only .md notes can be tagged")
 
-    notes = read_metadata()
-    if not any(n["filename"] == filename for n in notes):
-        raise HTTPException(status_code=404, detail="Note not found")
+    note, path = find_note(filename)
+    _, body = frontmatter.split_frontmatter(read_for_rewrite(path))
 
-    file_path = UPLOADS_DIR / filename
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="Note file missing on disk")
-
-    text = file_path.read_text(encoding="utf-8")
-    fields, body = frontmatter.split_frontmatter(text)
-
-    others = [n for n in notes if n["filename"] != filename]
-    suggestion = await run_in_threadpool(tagger.suggest, body, known_tags(others))
+    vocabulary = [tag for tag in db.known_tags() if tag not in note["tags"]]
+    suggestion = await run_in_threadpool(tagger.suggest, body, vocabulary)
     if suggestion is None or not suggestion["tags"]:
         raise HTTPException(status_code=502, detail="Tagging service unavailable")
+
+    # Read again: the note may have been edited or deleted during the gateway
+    # call, and writing back the earlier text would undo that.
+    _, path = find_note(filename)
+    fields, body = frontmatter.split_frontmatter(read_for_rewrite(path))
 
     # Keep any fields the note already declares; only tags are replaced, and the
     # title is filled in only if the note doesn't have one.
     fields["tags"] = suggestion["tags"]
     if not fields.get("title") and suggestion["title"]:
         fields["title"] = suggestion["title"]
-    contents = frontmatter.dump(fields, body).encode("utf-8")
-    file_path.write_bytes(contents)
+    text = frontmatter.dump(fields, body)
 
-    parsed = note_fields(filename, contents.decode("utf-8"))
-
-    # Re-read: the gateway call may have taken a while.
-    notes = read_metadata()
-    for n in notes:
-        if n["filename"] == filename:
-            n.update(parsed)
-            n["size_bytes"] = len(contents)
-            updated = n
-    write_metadata(notes)
-
-    return with_defaults(updated)
+    write_file_atomic(path, encode_text(text))
+    db.upsert(filename, text)
+    return db.get(filename)
 
 
 @app.delete("/notes/{filename}")
 async def delete_note(filename: str, password: str = Query(...)):
-    if not DELETE_PASSWORD or password != DELETE_PASSWORD:
-        raise HTTPException(status_code=401, detail="Invalid password")
+    check_password(password)
 
-    notes = read_metadata()
-    note = next((n for n in notes if n["filename"] == filename), None)
-    if note is None:
+    if db.get(filename) is None:
         raise HTTPException(status_code=404, detail="Note not found")
 
-    file_path = UPLOADS_DIR / filename
-    if file_path.exists():
-        file_path.unlink()
-
-    notes = [n for n in notes if n["filename"] != filename]
-    write_metadata(notes)
+    (UPLOADS_DIR / filename).unlink(missing_ok=True)
+    db.delete(filename)
 
     return {"deleted": filename}
 
