@@ -6,3 +6,8 @@ frontend/node_modules/
 frontend/dist/
 frontend/vite.log
 backend/.env
+__pycache__/
+.pytest_cache/
+*.db-wal
+*.db-shm
+*.tmp

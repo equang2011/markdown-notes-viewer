@@ -4,3 +4,6 @@ backend/.venv
 backend/uploads
 backend/__pycache__
 .git
+backend/.env
+**/__pycache__
+**/.pytest_cache
