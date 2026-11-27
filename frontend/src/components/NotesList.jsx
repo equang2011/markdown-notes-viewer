@@ -1,47 +1,77 @@
 import { useState } from "react";
-import { retagNote } from "../api";
+import DOMPurify from "dompurify";
+import { retagNote, patchNote, LockedError } from "../api";
 
-function formatDate(iso) {
-  return new Date(iso).toLocaleString();
+function formatWhen(iso) {
+  const date = new Date(iso);
+  const minutes = Math.floor((Date.now() - date) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days <= 7) return `${days}d ago`;
+  return date.toLocaleDateString();
 }
 
-function formatSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
-}
-
-export default function NotesList({ notes, onSelect, onChanged, emptyMessage }) {
+export default function NotesList({
+  notes,
+  onSelect,
+  onChanged,
+  onLocked,
+  emptyMessage,
+}) {
   const [busy, setBusy] = useState(null);
   const [errors, setErrors] = useState({});
+
+  async function run(filename, action) {
+    setErrors((prev) => ({ ...prev, [filename]: "" }));
+    try {
+      await action();
+      onChanged();
+    } catch (e) {
+      if (e instanceof LockedError) onLocked();
+      else setErrors((prev) => ({ ...prev, [filename]: e.message }));
+    }
+  }
 
   async function handleRetag(filename) {
     const password = prompt("Password to retag this note:");
     if (!password) return;
 
     setBusy(filename);
-    setErrors((prev) => ({ ...prev, [filename]: "" }));
-    try {
-      await retagNote(filename, password);
-      onChanged();
-    } catch (e) {
-      setErrors((prev) => ({ ...prev, [filename]: e.message }));
-    } finally {
-      setBusy(null);
-    }
+    await run(filename, () => retagNote(filename, password));
+    setBusy(null);
+  }
+
+  function togglePin(note) {
+    run(note.filename, () =>
+      patchNote(note.filename, { pinned: !note.pinned })
+    );
   }
 
   if (notes.length === 0) {
-    return <p className="empty">{emptyMessage ?? "No notes uploaded yet."}</p>;
+    return <p className="empty">{emptyMessage}</p>;
   }
 
   return (
     <ul className="notes-list">
       {notes.map((note) => (
         <li key={note.filename} className="note-row">
+          <button
+            className={`pin-button ${note.pinned ? "pinned" : ""}`}
+            aria-pressed={note.pinned}
+            aria-label={note.pinned ? "Unpin note" : "Pin note"}
+            title={note.pinned ? "Unpin" : "Pin"}
+            onClick={() => togglePin(note)}
+          >
+            {note.pinned ? "★" : "☆"}
+          </button>
           <button className="note-item" onClick={() => onSelect(note.filename)}>
             <span className="note-filename">{note.title || note.filename}</span>
             <span className="note-meta">
-              {formatDate(note.uploaded_at)} · {formatSize(note.size_bytes)}
+              {note.collection && `${note.collection} · `}
+              {formatWhen(note.updated_at)}
             </span>
             {note.tags?.length > 0 && (
               <span className="note-tags">
@@ -51,6 +81,16 @@ export default function NotesList({ notes, onSelect, onChanged, emptyMessage }) 
                   </span>
                 ))}
               </span>
+            )}
+            {note.snippet && (
+              <span
+                className="snippet"
+                dangerouslySetInnerHTML={{
+                  __html: DOMPurify.sanitize(note.snippet, {
+                    ALLOWED_TAGS: ["mark"],
+                  }),
+                }}
+              />
             )}
           </button>
           {note.filename.toLowerCase().endsWith(".md") && (

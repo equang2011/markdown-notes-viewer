@@ -7,79 +7,99 @@ const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
 // screen instead of an error message.
 export class LockedError extends Error {}
 
-export async function fetchAuthStatus() {
-  const res = await fetch(`${API_BASE}/auth/status`);
-  if (!res.ok) throw new Error("Failed to reach server");
-  return res.json();
+async function request(path, options, failureMessage) {
+  const res = await fetch(`${API_BASE}${path}`, options);
+  if (res.ok) return res.json();
+
+  const { detail } = await res.json().catch(() => ({}));
+  // A wrong delete/retag password is a 401 too; only the site lock says this.
+  if (res.status === 401 && detail === "Locked") throw new LockedError(detail);
+  throw new Error(typeof detail === "string" ? detail : failureMessage);
 }
 
-export async function login(pin) {
-  const res = await fetch(`${API_BASE}/auth/login`, {
-    method: "POST",
+function jsonBody(method, body) {
+  return {
+    method,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pin }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || "Login failed");
+    body: JSON.stringify(body),
+  };
+}
+
+function notePath(filename) {
+  return `/notes/${encodeURIComponent(filename)}`;
+}
+
+export function fetchAuthStatus() {
+  return request("/auth/status", undefined, "Failed to reach server");
+}
+
+export function login(pin) {
+  return request("/auth/login", jsonBody("POST", { pin }), "Login failed");
+}
+
+export function fetchNotes({ tag, collection, q, sort } = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries({ tag, collection, q, sort })) {
+    if (value) params.set(key, value);
   }
+  return request(`/notes?${params}`, undefined, "Failed to load notes");
 }
 
-export async function fetchNotes(tag) {
-  const query = tag ? `?tag=${encodeURIComponent(tag)}` : "";
-  const res = await fetch(`${API_BASE}/notes${query}`);
-  if (res.status === 401) throw new LockedError("Locked");
-  if (!res.ok) throw new Error("Failed to load notes");
-  return res.json();
+export function fetchTags() {
+  return request("/tags", undefined, "Failed to load tags");
 }
 
-export async function fetchTags() {
-  const res = await fetch(`${API_BASE}/tags`);
-  if (res.status === 401) throw new LockedError("Locked");
-  if (!res.ok) throw new Error("Failed to load tags");
-  return res.json();
+export function fetchCollections() {
+  return request("/collections", undefined, "Failed to load collections");
 }
 
-export async function fetchNote(filename) {
-  const res = await fetch(`${API_BASE}/notes/${encodeURIComponent(filename)}`);
-  if (!res.ok) throw new Error("Failed to load note");
-  return res.json();
+export function fetchNote(filename) {
+  return request(notePath(filename), undefined, "Failed to load note");
 }
 
-export async function uploadNote(file) {
+export function fetchRawNote(filename) {
+  return request(`${notePath(filename)}/raw`, undefined, "Failed to load note");
+}
+
+export function uploadNote(file) {
   const formData = new FormData();
   formData.append("file", file);
-  const res = await fetch(`${API_BASE}/notes`, {
-    method: "POST",
-    body: formData,
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || "Upload failed");
-  }
-  return res.json();
+  return request("/notes", { method: "POST", body: formData }, "Upload failed");
 }
 
-export async function retagNote(filename, password) {
-  const res = await fetch(
-    `${API_BASE}/notes/${encodeURIComponent(filename)}/retag?password=${encodeURIComponent(password)}`,
-    { method: "POST" }
+export function composeNote(content, collection) {
+  return request(
+    "/notes/compose",
+    jsonBody("POST", { content, collection: collection || null }),
+    "Save failed"
   );
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || "Retag failed");
-  }
-  return res.json();
 }
 
-export async function deleteNote(filename, password) {
-  const res = await fetch(
-    `${API_BASE}/notes/${encodeURIComponent(filename)}?password=${encodeURIComponent(password)}`,
-    { method: "DELETE" }
+export function saveNote(filename, content) {
+  return request(notePath(filename), jsonBody("PUT", { content }), "Save failed");
+}
+
+// Only the keys given are changed; `collection: null` unfiles the note.
+export function patchNote(filename, { collection, pinned }) {
+  return request(
+    notePath(filename),
+    jsonBody("PATCH", { collection, pinned }),
+    "Update failed"
   );
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || "Delete failed");
-  }
-  return res.json();
+}
+
+export function retagNote(filename, password) {
+  return request(
+    `${notePath(filename)}/retag?password=${encodeURIComponent(password)}`,
+    { method: "POST" },
+    "Retag failed"
+  );
+}
+
+export function deleteNote(filename, password) {
+  return request(
+    `${notePath(filename)}?password=${encodeURIComponent(password)}`,
+    { method: "DELETE" },
+    "Delete failed"
+  );
 }

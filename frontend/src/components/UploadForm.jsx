@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
-import { uploadNote } from "../api";
+import { uploadNote, LockedError } from "../api";
 
-export default function UploadForm({ onUploaded }) {
+export default function UploadForm({ onUploaded, onLocked }) {
   const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -22,7 +22,8 @@ export default function UploadForm({ onUploaded }) {
       await uploadNote(file);
       onUploaded();
     } catch (e) {
-      setError(e.message);
+      if (e instanceof LockedError) onLocked();
+      else setError(e.message);
     } finally {
       setBusy(false);
       if (inputRef.current) inputRef.current.value = "";

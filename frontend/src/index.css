@@ -10,9 +10,129 @@ body {
 }
 
 .app {
-  max-width: 640px;
+  max-width: 1100px;
   margin: 0 auto;
   padding: 1rem;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.main {
+  min-width: 0;
+}
+
+.sidebar,
+.sidebar-top,
+.sidebar-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.search-input,
+.text-input {
+  font: inherit;
+  background: #fff;
+  color: inherit;
+  border: 1px solid #d8d8d8;
+  border-radius: 8px;
+  padding: 0.45rem 0.7rem;
+  min-width: 0;
+}
+
+.search-input {
+  width: 100%;
+}
+
+.primary-button {
+  font: inherit;
+  font-size: 0.85rem;
+  background: #4a7dff;
+  color: #fff;
+  border: none;
+  border-radius: 4px;
+  padding: 0.4rem 0.8rem;
+  cursor: pointer;
+}
+
+.primary-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.new-button {
+  white-space: nowrap;
+  padding: 0.55rem 0.8rem;
+}
+
+.filters-toggle {
+  display: none;
+}
+
+.sidebar-heading {
+  margin: 0.5rem 0 -0.25rem;
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #888;
+}
+
+.collection-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.collection-item {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  text-align: left;
+  font: inherit;
+  font-size: 0.9rem;
+  color: inherit;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  padding: 0.35rem 0.6rem;
+  cursor: pointer;
+}
+
+.collection-item:hover {
+  background: #ebecf0;
+}
+
+.collection-item.active {
+  background: #4a7dff;
+  color: #fff;
+}
+
+.collection-name {
+  overflow-wrap: anywhere;
+}
+
+.collection-count {
+  opacity: 0.6;
+}
+
+.list-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  min-height: 1.75rem;
+  align-items: center;
+  font-size: 0.85rem;
+  color: #777;
+}
+
+.list-toolbar select {
+  font: inherit;
 }
 
 h1 {
@@ -23,8 +143,9 @@ h1 {
 .dropzone {
   border: 2px dashed #bbb;
   border-radius: 10px;
-  padding: 2rem 1rem;
+  padding: 0.75rem;
   text-align: center;
+  font-size: 0.85rem;
   color: #666;
   cursor: pointer;
   background: #fff;
@@ -48,22 +169,61 @@ h1 {
 .notes-list {
   list-style: none;
   padding: 0;
-  margin: 1.5rem 0 0;
+  margin: 0.5rem 0 0;
 }
 
 .note-item {
   width: 100%;
   text-align: left;
   background: #fff;
+  color: inherit;
   border: 1px solid #e2e2e2;
   border-radius: 8px;
-  padding: 0.75rem 1rem;
+  /* Room for the star on the left; the title clears the Retag button. */
+  padding: 0.75rem 1rem 0.75rem 2.75rem;
   margin-bottom: 0.5rem;
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
   cursor: pointer;
   font: inherit;
+}
+
+.note-row .pin-button {
+  position: absolute;
+  top: 0.55rem;
+  left: 0.6rem;
+}
+
+.pin-button {
+  font: inherit;
+  font-size: 1.15rem;
+  line-height: 1;
+  background: none;
+  border: none;
+  padding: 0.25rem;
+  color: #999;
+  cursor: pointer;
+}
+
+.pin-button.pinned {
+  color: #c98a00;
+}
+
+.pin-toggle {
+  font-size: 0.9rem;
+}
+
+.snippet {
+  font-size: 0.85rem;
+  color: #555;
+  overflow-wrap: anywhere;
+}
+
+.snippet mark {
+  background: #ffec99;
+  color: inherit;
+  border-radius: 2px;
 }
 
 .note-row {
@@ -90,7 +250,8 @@ h1 {
 
 .note-filename {
   font-weight: 600;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  padding-right: 3.5rem;
 }
 
 .note-meta {
@@ -102,7 +263,6 @@ h1 {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
-  margin-top: 1.5rem;
 }
 
 .tag {
@@ -172,9 +332,23 @@ h1 {
 
 .note-detail-header {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.75rem;
   margin-bottom: 1rem;
   align-items: center;
+}
+
+.collection-picker {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  font-size: 0.85rem;
+  color: #777;
+}
+
+.collection-picker input {
+  color: #1a1a1a;
 }
 
 .back-button {
@@ -211,6 +385,7 @@ h1 {
   padding: 1rem 1.25rem;
   line-height: 1.6;
   word-wrap: break-word;
+  overflow-x: auto; /* wide tables in HTML notes */
 }
 
 .markdown-body img {
@@ -222,6 +397,53 @@ h1 {
   background: #f2f2f2;
   padding: 0.75rem;
   border-radius: 6px;
+}
+
+.editor-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.editor-status {
+  margin-left: auto;
+  font-size: 0.85rem;
+  color: #777;
+}
+
+.editor .error {
+  margin-top: 0;
+}
+
+.editor-tabs {
+  display: none;
+}
+
+.editor-panes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.editor-pane {
+  height: 70vh;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid #e2e2e2;
+  border-radius: 8px;
+  overflow: auto;
+}
+
+.editor-input {
+  width: 100%;
+  resize: vertical;
+  padding: 0.75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  background: #fff;
+  color: inherit;
 }
 
 .lock-screen {
@@ -301,4 +523,66 @@ h1 {
 .lock-key-back {
   background: none;
   font-size: 1.5rem;
+}
+
+@media (max-width: 720px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+
+  .sidebar-top {
+    flex-direction: row;
+    gap: 0.5rem;
+  }
+
+  .new-button-extra {
+    display: none;
+  }
+
+  .filters-toggle {
+    display: block;
+    font: inherit;
+    font-size: 0.9rem;
+    text-align: left;
+    background: #fff;
+    color: inherit;
+    border: 1px solid #d8d8d8;
+    border-radius: 8px;
+    padding: 0.5rem 0.7rem;
+    cursor: pointer;
+  }
+
+  .sidebar-panel {
+    display: none;
+  }
+
+  .sidebar-panel.open {
+    display: flex;
+  }
+
+  .editor-tabs {
+    display: flex;
+    gap: 0.4rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .editor-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .editor-pane:not(.active) {
+    display: none;
+  }
+
+  .editor-pane {
+    height: 60dvh;
+  }
+
+  /* Below 16px, iOS Safari zooms the page when a field is focused. */
+  .search-input,
+  .text-input,
+  .editor-input {
+    font-size: 16px;
+  }
 }

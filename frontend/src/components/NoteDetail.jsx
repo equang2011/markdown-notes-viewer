@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import DOMPurify from "dompurify";
-import { fetchNote, deleteNote } from "../api";
+import { fetchNote, deleteNote, patchNote, LockedError } from "../api";
 
 function isHtmlFilename(filename) {
   const name = filename.toLowerCase();
@@ -42,18 +42,94 @@ function NoteHeader({ note, onSelectTag }) {
   );
 }
 
-export default function NoteDetail({ filename, onBack, onSelectTag }) {
+function CollectionPicker({ value, options, onSave }) {
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => setDraft(value), [value]);
+
+  function save() {
+    const next = draft.trim();
+    setDraft(next);
+    if (next !== value) onSave(next || null);
+  }
+
+  return (
+    <label className="collection-picker">
+      Collection
+      <input
+        className="text-input"
+        list="collection-options"
+        placeholder="Unfiled"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+        }}
+      />
+      <datalist id="collection-options">
+        {options.map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
+    </label>
+  );
+}
+
+export default function NoteDetail({
+  filename,
+  revision,
+  collections,
+  onBack,
+  onEdit,
+  onSelectTag,
+  onChanged,
+  onLocked,
+}) {
   const [note, setNote] = useState(null);
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const saves = useRef(Promise.resolve());
+
+  function fail(e) {
+    if (e instanceof LockedError) onLocked();
+    else setError(e.message);
+  }
 
   useEffect(() => {
-    setNote(null);
-    setError("");
+    let stale = false;
     fetchNote(filename)
-      .then(setNote)
-      .catch((e) => setError(e.message));
-  }, [filename]);
+      .then((loaded) => {
+        if (stale) return;
+        setNote(loaded);
+        setError("");
+      })
+      .catch((e) => !stale && fail(e));
+    return () => {
+      stale = true;
+    };
+  }, [filename, revision]);
+
+  // Queued, so changes apply in the order they were made.
+  function patch(changes) {
+    saves.current = saves.current.then(async () => {
+      try {
+        const updated = await patchNote(filename, changes);
+        setNote((current) => current && { ...current, ...updated });
+        setError("");
+        onChanged();
+      } catch (e) {
+        fail(e);
+      }
+    });
+  }
+
+  // Leaving the collection field saves it; let that land before the editor
+  // loads the file.
+  async function handleEdit() {
+    await saves.current;
+    onEdit();
+  }
 
   const handleDelete = async () => {
     const password = prompt("Password to delete this note:");
@@ -62,9 +138,10 @@ export default function NoteDetail({ filename, onBack, onSelectTag }) {
     setDeleting(true);
     try {
       await deleteNote(filename, password);
+      onChanged();
       onBack();
     } catch (e) {
-      setError(e.message);
+      fail(e);
       setDeleting(false);
     }
   };
@@ -75,6 +152,20 @@ export default function NoteDetail({ filename, onBack, onSelectTag }) {
         <button className="back-button" onClick={onBack}>
           ← Back
         </button>
+        {note && !isHtmlFilename(note.filename) && (
+          <button className="primary-button" onClick={handleEdit}>
+            Edit
+          </button>
+        )}
+        {note && (
+          <button
+            className={`pin-toggle pin-button ${note.pinned ? "pinned" : ""}`}
+            aria-pressed={note.pinned}
+            onClick={() => patch({ pinned: !note.pinned })}
+          >
+            {note.pinned ? "★ Pinned" : "☆ Pin"}
+          </button>
+        )}
         <button
           className="delete-button"
           onClick={handleDelete}
@@ -85,6 +176,13 @@ export default function NoteDetail({ filename, onBack, onSelectTag }) {
       </div>
       {error && <p className="error">{error}</p>}
       {!note && !error && <p>Loading...</p>}
+      {note && (
+        <CollectionPicker
+          value={note.collection ?? ""}
+          options={collections}
+          onSave={(collection) => patch({ collection })}
+        />
+      )}
       {note && <NoteHeader note={note} onSelectTag={onSelectTag} />}
       {note && isHtmlFilename(note.filename) && (
         <article

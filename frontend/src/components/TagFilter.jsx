@@ -1,5 +1,6 @@
 export default function TagFilter({ tags, active, onChange }) {
-  if (tags.length === 0) return null;
+  // With a tag selected, "All" has to stay reachable even if no tags are left.
+  if (tags.length === 0 && active === null) return null;
 
   return (
     <div className="tag-filter">
