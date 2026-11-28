@@ -1,5 +1,6 @@
 import os
 import re
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -89,10 +90,21 @@ def autotag(text: str, known_tags: list[str]) -> str | None:
 
 
 def write_file_atomic(path: Path, data: bytes) -> None:
-    """Replace `path` in one step, so a crash can't leave half a note behind."""
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    """Replace `path` in one step, so a crash can't leave half a note behind.
+
+    The temp file gets a name of its own, so two writes can't share one, and sits
+    beside the note because os.replace can't move across filesystems.
+    """
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+        # Temp files start out private to their owner; notes shouldn't.
+        os.chmod(tmp.name, 0o644)
+        os.replace(tmp.name, path)
+    except BaseException:
+        Path(tmp.name).unlink(missing_ok=True)  # unique names would pile up
+        raise
 
 
 def unique_path(name: str) -> Path:
