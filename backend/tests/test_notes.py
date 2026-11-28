@@ -10,6 +10,21 @@ def listed(client, **params) -> list[str]:
     return [note["filename"] for note in response.json()]
 
 
+def raw(client, filename: str) -> dict:
+    return client.get(f"/notes/{filename}/raw").json()
+
+
+def save(client, filename: str, content: str, base: str | None = None):
+    """Save as the editor does: against the version it loaded (by default, the
+    current one)."""
+    if base is None:
+        base = raw(client, filename)["updated_at"]
+    return client.put(
+        f"/notes/{filename}",
+        json={"content": content, "base_updated_at": base},
+    )
+
+
 # --- upload and read ---------------------------------------------------------
 
 
@@ -24,9 +39,10 @@ def test_upload_is_listed_and_read_with_and_without_frontmatter(client, upload):
     served = client.get("/notes/shapes.md").json()
     assert served["content"] == "Body here.\n"
     assert served["meta"] == {"minutes": "75"}
-    assert client.get("/notes/shapes.md/raw").json() == {
+    assert raw(client, "shapes.md") == {
         "filename": "shapes.md",
         "content": text,
+        "updated_at": note["updated_at"],
     }
 
 
@@ -89,7 +105,8 @@ def test_only_indexed_names_reach_the_disk(client, uploads, path):
     (uploads.parent / "secret").write_text("secret")
     (uploads.parent / "secret.md").write_text("secret")
     assert client.get(path).status_code == 404
-    assert client.put(path, json={"content": "x"}).status_code in (404, 405)
+    body = {"content": "x", "base_updated_at": "x"}
+    assert client.put(path, json=body).status_code in (404, 405)
     assert (uploads.parent / "secret.md").read_text() == "secret"
 
 
@@ -200,10 +217,7 @@ def test_a_heading_wins_over_the_model_title(client, tagger_returns, uploads, ho
     path = uploads / note["filename"]
     assert path.read_text() == "---\ntags: [food]\n---\n\n# Mine\n\nbody\n"
     # So the list keeps following the heading.
-    client.put(
-        f"/notes/{note['filename']}",
-        json={"content": path.read_text().replace("# Mine", "# Renamed")},
-    )
+    save(client, note["filename"], path.read_text().replace("# Mine", "# Renamed"))
     assert client.get("/notes").json()[0]["title"] == "Renamed"
 
 
@@ -239,7 +253,7 @@ def test_tagging_failure_still_saves(client, upload, tagger_returns, uploads):
 def test_edit_does_not_autotag(client, upload, tagger_returns):
     calls = tagger_returns({"title": None, "tags": ["x"]})
     upload("a.md", "---\ntags: [mine]\n---\n\nx\n")
-    note = client.put("/notes/a.md", json={"content": "# Untagged now\n"}).json()
+    note = save(client, "a.md", "# Untagged now\n").json()
     assert note["tags"] == []
     assert calls == []
 
@@ -320,7 +334,7 @@ def test_edit_updates_title_and_tags(client, upload, uploads):
     tick()
     text = "---\ntags: [new]\n---\n\n# New title\n"
 
-    response = client.put("/notes/a.md", json={"content": text})
+    response = save(client, "a.md", text)
 
     assert response.status_code == 200
     (after,) = client.get("/notes").json()
@@ -334,16 +348,60 @@ def test_edit_updates_title_and_tags(client, upload, uploads):
 
 def test_edit_is_markdown_only_and_needs_an_existing_note(client, upload):
     upload("a.html", "<p>x</p>")
-    assert client.put("/notes/a.html", json={"content": "y"}).status_code == 400
-    assert client.put("/notes/new.md", json={"content": "y"}).status_code == 404
+    assert save(client, "a.html", "y").status_code == 400
+    assert save(client, "new.md", "y", base="x").status_code == 404
 
 
 def test_edit_with_unparseable_frontmatter_is_saved_as_text(client, upload):
     upload("a.md", "# A\n")
-    response = client.put(
-        "/notes/a.md", json={"content": "---\ndate: 2026-13-45\n---\n\nx\n"}
-    )
+    response = save(client, "a.md", "---\ndate: 2026-13-45\n---\n\nx\n")
     assert response.status_code == 200
+
+
+def test_each_save_returns_the_version_to_save_against_next(client, upload):
+    upload("a.md", "# A\n")
+    opened = raw(client, "a.md")["updated_at"]
+    tick()
+
+    first = save(client, "a.md", "# One\n", base=opened).json()
+    tick()
+    second = save(client, "a.md", "# Two\n", base=first["updated_at"])
+
+    assert second.status_code == 200
+    assert raw(client, "a.md")["updated_at"] == second.json()["updated_at"]
+
+
+def test_a_stale_save_is_refused_and_changes_nothing(client, upload, uploads):
+    upload("a.md", "# A\n")
+    opened = raw(client, "a.md")["updated_at"]
+    tick()
+    save(client, "a.md", "# From the phone\n", base=opened)
+
+    response = save(client, "a.md", "# From the laptop\n", base=opened)
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "This note changed since you opened it"}
+    assert (uploads / "a.md").read_text() == "# From the phone\n"
+    assert listed(client, q="phone") == ["a.md"]
+    assert listed(client, q="laptop") == []
+
+
+def test_a_retag_makes_an_open_editor_stale(client, upload, tagger_returns, uploads):
+    upload("a.md", "# A\n")
+    opened = raw(client, "a.md")["updated_at"]
+    tagger_returns({"title": None, "tags": ["new"]})
+    tick()
+    client.post(f"/notes/a.md/retag?password={PASSWORD}")
+
+    assert save(client, "a.md", "# Old copy\n", base=opened).status_code == 409
+    assert "tags: [new]" in (uploads / "a.md").read_text()
+
+
+def test_a_save_must_say_which_version_it_edits(client, upload, uploads):
+    upload("a.md", "# A\n")
+    response = client.put("/notes/a.md", json={"content": "# B\n"})
+    assert response.status_code == 422
+    assert (uploads / "a.md").read_text() == "# A\n"
 
 
 # --- collection and pin ------------------------------------------------------
@@ -399,7 +457,7 @@ def test_sort_options(client, upload):
     tick()
     upload("c.md", "# apple\n")
     tick()
-    client.put("/notes/b.md", json={"content": "# banana\n\nedited\n"})
+    save(client, "b.md", "# banana\n\nedited\n")
 
     assert listed(client, sort="updated") == ["b.md", "c.md", "a.md"]
     assert listed(client, sort="created") == ["c.md", "a.md", "b.md"]

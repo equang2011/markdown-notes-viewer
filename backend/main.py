@@ -51,6 +51,7 @@ class ComposeBody(BaseModel):
 
 class EditBody(BaseModel):
     content: str
+    base_updated_at: str  # the note's `updated_at` when the editor loaded it
 
 
 class PatchBody(BaseModel):
@@ -256,17 +257,30 @@ async def get_note(filename: str):
 @app.get("/notes/{filename}/raw")
 async def get_raw_note(filename: str):
     """The whole file, frontmatter included. This is what the editor loads."""
-    _, path = find_note(filename)
-    return {"filename": filename, "content": read_for_rewrite(path)}
+    note, path = find_note(filename)
+    return {
+        "filename": filename,
+        "content": read_for_rewrite(path),
+        "updated_at": note["updated_at"],
+    }
 
 
 @app.put("/notes/{filename}")
 async def edit_note(filename: str, body: EditBody):
     """Replace a markdown note's file. Never auto-tags: the author is in charge
-    of the frontmatter once the note exists."""
-    _, path = find_note(filename)
+    of the frontmatter once the note exists.
+
+    Refused with a 409 if the note was edited or retagged since the editor loaded
+    it. Nothing is awaited between that check and the write, so with one process
+    no other request can slip in between.
+    """
+    note, path = find_note(filename)
     if not is_markdown(filename):
         raise HTTPException(status_code=400, detail="Only .md notes can be edited")
+    if body.base_updated_at != note["updated_at"]:
+        raise HTTPException(
+            status_code=409, detail="This note changed since you opened it"
+        )
 
     write_file_atomic(path, encode_text(body.content))
     db.upsert(filename, body.content)

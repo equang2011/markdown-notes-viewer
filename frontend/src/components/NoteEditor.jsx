@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { composeNote, fetchRawNote, saveNote, LockedError } from "../api";
+import {
+  composeNote,
+  fetchRawNote,
+  saveNote,
+  ConflictError,
+  LockedError,
+} from "../api";
 
 // A leading `---` block, closed by `---` at the start of a line. Only used to
 // keep the preview tidy; the server does the real parsing.
@@ -29,8 +35,12 @@ export default function NoteEditor({
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [error, setError] = useState("");
+  const [conflict, setConflict] = useState(""); // why a save was refused
+  const [reloading, setReloading] = useState(false);
   const [tab, setTab] = useState("write"); // narrow screens show one pane
   const inFlight = useRef(false);
+  // The `updated_at` of the version being edited, sent with every save.
+  const baseUpdatedAt = useRef(null);
   const dirty = loaded && text !== savedText;
 
   function fail(e) {
@@ -38,20 +48,24 @@ export default function NoteEditor({
     else setError(e.message);
   }
 
+  // Replaces the text with what the server holds.
+  function show({ content, updated_at }) {
+    // A textarea reports \n line endings; match it so an untouched note
+    // doesn't look edited.
+    const normalized = content.replace(/\r\n?/g, "\n");
+    baseUpdatedAt.current = updated_at;
+    setText(normalized);
+    setSavedText(normalized);
+    setLoaded(true);
+    setError("");
+    setConflict("");
+  }
+
   useEffect(() => {
     if (loaded || !filename || !unlocked) return;
     let stale = false;
     fetchRawNote(filename)
-      .then(({ content }) => {
-        if (stale) return;
-        // A textarea reports \n line endings; match it so an untouched note
-        // doesn't look edited.
-        const normalized = content.replace(/\r\n?/g, "\n");
-        setText(normalized);
-        setSavedText(normalized);
-        setLoaded(true);
-        setError("");
-      })
+      .then((note) => !stale && show(note))
       .catch((e) => !stale && fail(e));
     return () => {
       stale = true;
@@ -69,6 +83,7 @@ export default function NoteEditor({
     inFlight.current = true;
     setSaving(true);
     setError("");
+    setConflict("");
     const sent = text;
     try {
       if (isNew) {
@@ -77,16 +92,37 @@ export default function NoteEditor({
         setLoaded(false);
         onCreated(note.filename);
       } else {
-        await saveNote(filename, sent);
+        const note = await saveNote(filename, sent, baseUpdatedAt.current);
+        baseUpdatedAt.current = note.updated_at;
         setSavedText(sent);
       }
       setJustSaved(true);
       onChanged();
     } catch (e) {
-      fail(e);
+      if (e instanceof ConflictError) setConflict(e.message);
+      else fail(e);
     } finally {
       inFlight.current = false;
       setSaving(false);
+    }
+  }
+
+  async function reload() {
+    if (inFlight.current) return;
+    const question =
+      "Replace your text with the saved version? Copy anything you want to keep first.";
+    if (dirty && !window.confirm(question)) return;
+
+    inFlight.current = true;
+    setReloading(true);
+    try {
+      show(await fetchRawNote(filename));
+      setJustSaved(false);
+    } catch (e) {
+      fail(e); // the text stays as it was
+    } finally {
+      inFlight.current = false;
+      setReloading(false);
     }
   }
 
@@ -134,11 +170,23 @@ export default function NoteEditor({
         <button
           className="primary-button"
           onClick={save}
-          disabled={saving || !loaded || (!isNew && !dirty)}
+          disabled={saving || reloading || !loaded || (!isNew && !dirty)}
         >
           Save
         </button>
       </div>
+      {conflict && (
+        <p className="error conflict" role="alert">
+          {conflict}
+          <button
+            className="primary-button"
+            onClick={reload}
+            disabled={reloading}
+          >
+            Reload
+          </button>
+        </p>
+      )}
       {error && <p className="error">{error}</p>}
 
       {isNew && (
@@ -178,7 +226,7 @@ export default function NoteEditor({
           aria-label="Note text"
           placeholder={loaded ? "# Title\n\nStart writing…" : "Loading…"}
           value={text}
-          readOnly={!loaded || (isNew && saving)}
+          readOnly={!loaded || reloading || (isNew && saving)}
           autoFocus={isNew}
           onChange={(e) => setText(e.target.value)}
         />

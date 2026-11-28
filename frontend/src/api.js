@@ -7,6 +7,9 @@ const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
 // screen instead of an error message.
 export class LockedError extends Error {}
 
+// Thrown when a save is refused because the note changed after it was loaded.
+export class ConflictError extends Error {}
+
 async function request(path, options, failureMessage) {
   const res = await fetch(`${API_BASE}${path}`, options);
   if (res.ok) return res.json();
@@ -14,7 +17,9 @@ async function request(path, options, failureMessage) {
   const { detail } = await res.json().catch(() => ({}));
   // A wrong delete/retag password is a 401 too; only the site lock says this.
   if (res.status === 401 && detail === "Locked") throw new LockedError(detail);
-  throw new Error(typeof detail === "string" ? detail : failureMessage);
+  const message = typeof detail === "string" ? detail : failureMessage;
+  if (res.status === 409) throw new ConflictError(message);
+  throw new Error(message);
 }
 
 function jsonBody(method, body) {
@@ -75,8 +80,14 @@ export function composeNote(content, collection) {
   );
 }
 
-export function saveNote(filename, content) {
-  return request(notePath(filename), jsonBody("PUT", { content }), "Save failed");
+// `baseUpdatedAt` is the note's `updated_at` when its text was loaded or last
+// saved. The server refuses the save if it has moved on.
+export function saveNote(filename, content, baseUpdatedAt) {
+  return request(
+    notePath(filename),
+    jsonBody("PUT", { content, base_updated_at: baseUpdatedAt }),
+    "Save failed"
+  );
 }
 
 // Only the keys given are changed; `collection: null` unfiles the note.

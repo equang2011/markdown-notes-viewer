@@ -69,6 +69,11 @@ the whole file, block included. Pinning or filing a note from the app rewrites
 its block, which keeps every key but drops YAML comments and may reformat
 values. Frontmatter is parsed for `.md` only, not `.html`.
 
+If a note was edited or retagged after you opened it, saving is refused and the
+editor offers to reload; your text stays in the box until you do. Pinning and
+filing don't count as edits, so an editor opened before them can still save over
+them.
+
 ## Automatic tagging
 
 When a `.md` file is uploaded, or a new note is written in the app, **without** a
