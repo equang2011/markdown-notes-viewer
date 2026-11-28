@@ -329,19 +329,26 @@ def list_notes(
     return notes
 
 
-def list_tags() -> list[dict]:
-    """Every tag in use, with how many notes carry it."""
+def list_tags(*, excluding: str | None = None) -> list[dict]:
+    """Every tag in use, with how many notes carry it. The note named by
+    `excluding` isn't counted."""
     with connect() as conn:
         rows = conn.execute(
-            "SELECT tag, COUNT(*) AS count FROM note_tags "
-            "GROUP BY tag ORDER BY count DESC, tag"
+            # IS NOT, unlike !=, matches every row when nothing is excluded.
+            "SELECT tag, COUNT(*) AS count FROM note_tags WHERE filename IS NOT ? "
+            "GROUP BY tag ORDER BY count DESC, tag",
+            (excluding,),
         ).fetchall()
     return [dict(row) for row in rows]
 
 
-def known_tags() -> list[str]:
-    """The vocabulary offered to the tagger, most used first."""
-    return [row["tag"] for row in list_tags()]
+def known_tags(*, excluding: str | None = None) -> list[str]:
+    """The vocabulary offered to the tagger, most used first.
+
+    Retagging excludes the note itself, so its old tags are only offered if some
+    other note uses them too.
+    """
+    return [row["tag"] for row in list_tags(excluding=excluding)]
 
 
 def list_collections() -> dict:

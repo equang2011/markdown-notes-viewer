@@ -261,7 +261,23 @@ def test_retag_replaces_tags(client, upload, tagger_returns):
         "T",
         {"owner": "me"},
     )
-    assert calls[-1][1] == ["elsewhere"]
+    # "shared" is this note's tag too, but another note uses it. "old" is only
+    # here, so it isn't offered.
+    assert calls[-1][1] == ["elsewhere", "shared"]
+
+
+def test_retag_vocabulary_is_ordered_by_use_in_other_notes(
+    client, upload, tagger_returns
+):
+    upload("x.md", "---\ntags: [once, twice]\n---\n\nx\n")
+    upload("y.md", "---\ntags: [twice]\n---\n\nx\n")
+    # Counting this note too would tie "once" with "twice".
+    upload("a.md", "---\ntags: [once, mine]\n---\n\nx\n")
+    calls = tagger_returns({"title": None, "tags": ["new"]})
+
+    client.post(f"/notes/a.md/retag?password={PASSWORD}")
+
+    assert calls[-1][1] == ["twice", "once"]
 
 
 def test_retag_keeps_an_edit_made_while_tagging(

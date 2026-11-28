@@ -308,10 +308,10 @@ async def retag_note(filename: str, password: str = Query(...)):
     if not is_markdown(filename):
         raise HTTPException(status_code=400, detail="Only .md notes can be tagged")
 
-    note, path = find_note(filename)
+    _, path = find_note(filename)
     _, body = frontmatter.split_frontmatter(read_for_rewrite(path))
 
-    vocabulary = [tag for tag in db.known_tags() if tag not in note["tags"]]
+    vocabulary = db.known_tags(excluding=filename)
     suggestion = await run_in_threadpool(tagger.suggest, body, vocabulary)
     if suggestion is None or not suggestion["tags"]:
         raise HTTPException(status_code=502, detail="Tagging service unavailable")
