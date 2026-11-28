@@ -64,6 +64,9 @@ class PatchBody(BaseModel):
 def autotag(text: str, known_tags: list[str]) -> str | None:
     """Prepend an LLM-suggested frontmatter block to an untagged markdown note.
 
+    The model's title is only used for a note with no heading: a `title:` line
+    would win over the heading, and editing the heading would then do nothing.
+
     Returns the rewritten text, or None to leave the note exactly as written —
     which is also what happens on any gateway failure.
     """
@@ -76,6 +79,8 @@ def autotag(text: str, known_tags: list[str]) -> str | None:
         return None
 
     block = {k: v for k, v in suggestion.items() if v}
+    if titles.from_markdown(body):
+        block.pop("title", None)
     return frontmatter.dump(block, body) if block else None
 
 

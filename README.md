@@ -77,8 +77,9 @@ the block into the file, and saves it. Notes that already declare their own
 frontmatter are never touched, editing a note never tags it, and `.html` files
 are never sent.
 
-A tagged note has a `title:` line, which wins over its heading. To make the
-list follow the heading again, delete that line in the editor.
+A note's own `# heading` is its title. The model's title is written (as a
+`title:` line) only when there is no heading. A `title:` line wins over any
+heading; to make the list follow the heading, delete that line in the editor.
 
 Set `GATEWAY_API_KEY` to enable it — with no key, notes are saved exactly as
 written.

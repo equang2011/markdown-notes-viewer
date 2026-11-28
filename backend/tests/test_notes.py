@@ -180,6 +180,54 @@ def test_upload_and_compose_autotag_untagged_markdown(client, upload, tagger_ret
     assert len(calls) == 2  # tagged and HTML notes are never sent
 
 
+def create(client, how: str, content: str) -> dict:
+    """A new note, by either of the two routes that auto-tag."""
+    if how == "upload":
+        response = client.post("/notes", files={"file": ("a.md", content.encode())})
+    else:
+        response = client.post("/notes/compose", json={"content": content})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("how", ["upload", "compose"])
+def test_a_heading_wins_over_the_model_title(client, tagger_returns, uploads, how):
+    tagger_returns({"title": "From model", "tags": ["food"]})
+
+    note = create(client, how, "# Mine\n\nbody\n")
+
+    assert (note["title"], note["tags"]) == ("Mine", ["food"])
+    path = uploads / note["filename"]
+    assert path.read_text() == "---\ntags: [food]\n---\n\n# Mine\n\nbody\n"
+    # So the list keeps following the heading.
+    client.put(
+        f"/notes/{note['filename']}",
+        json={"content": path.read_text().replace("# Mine", "# Renamed")},
+    )
+    assert client.get("/notes").json()[0]["title"] == "Renamed"
+
+
+@pytest.mark.parametrize("how", ["upload", "compose"])
+@pytest.mark.parametrize(
+    "content",
+    ["just a body\n", "## Only a subheading\n", "```\n# a shell comment\n```\n"],
+)
+def test_the_model_title_fills_in_without_a_heading(
+    client, tagger_returns, how, content
+):
+    tagger_returns({"title": "From model", "tags": ["food"]})
+    assert create(client, how, content)["title"] == "From model"
+
+
+@pytest.mark.parametrize("how", ["upload", "compose"])
+def test_a_title_only_suggestion_leaves_a_headed_note_alone(
+    client, tagger_returns, uploads, how
+):
+    tagger_returns({"title": "From model", "tags": []})
+    note = create(client, how, "# Mine\n")
+    assert (uploads / note["filename"]).read_text() == "# Mine\n"
+
+
 def test_tagging_failure_still_saves(client, upload, tagger_returns, uploads):
     tagger_returns(None)
     upload("a.md", "# A\n")
