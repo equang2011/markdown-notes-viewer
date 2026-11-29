@@ -27,6 +27,8 @@ from notefields import ALLOWED_EXTENSIONS, is_markdown
 STATIC_DIR = BASE_DIR / "static"
 DELETE_PASSWORD = os.environ.get("DELETE_PASSWORD", "")
 MAX_SLUG_LENGTH = 60
+# Which notes a listing covers; the keys of db.ARCHIVED_FILTERS.
+ArchivedFilter = Literal["exclude", "only", "include"]
 
 db.init()
 db.sync_from_disk(UPLOADS_DIR)
@@ -62,6 +64,7 @@ class PatchBody(BaseModel):
 
     collection: str | None = None
     pinned: bool = False
+    archived: bool = False
 
 
 def autotag(text: str, known_tags: list[str]) -> str | None:
@@ -248,19 +251,22 @@ async def list_notes(
     collection: str | None = None,
     q: str | None = None,
     sort: Literal["updated", "created", "title"] = "updated",
+    archived: ArchivedFilter = "exclude",
 ):
-    return db.list_notes(tag=tag, collection=collection, q=q, sort=sort)
+    return db.list_notes(
+        tag=tag, collection=collection, q=q, sort=sort, archived=archived
+    )
 
 
 @app.get("/tags")
-async def list_tags():
+async def list_tags(archived: ArchivedFilter = "exclude"):
     """Every tag in use, with how many notes carry it."""
-    return db.list_tags()
+    return db.list_tags(archived=archived)
 
 
 @app.get("/collections")
-async def list_collections():
-    return db.list_collections()
+async def list_collections(archived: ArchivedFilter = "exclude"):
+    return db.list_collections(archived)
 
 
 @app.get("/notes/{filename}")
@@ -310,12 +316,22 @@ async def edit_note(filename: str, body: EditBody):
 
 @app.patch("/notes/{filename}")
 async def patch_note(filename: str, body: PatchBody):
-    """File or pin a note. These organize it rather than edit it, so
-    `updated_at` doesn't move and an unpinned note returns to where it was."""
-    _, path = find_note(filename)
+    """File, pin or archive a note. These organize it rather than edit it, so
+    `updated_at` doesn't move and a note that is unpinned or unarchived returns to
+    where it was.
+
+    Archiving also unpins, and a note can't be pinned while it is archived.
+    """
+    note, path = find_note(filename)
     updates = {key: getattr(body, key) for key in body.model_fields_set}
     if "collection" in updates:
         updates["collection"] = (updates["collection"] or "").strip() or None
+    if updates.get("pinned") and updates.get("archived", note["archived"]):
+        raise HTTPException(
+            status_code=400, detail="Unarchive the note before pinning it"
+        )
+    if updates.get("archived"):
+        updates["pinned"] = False
 
     if updates and is_markdown(filename):
         original = read_for_rewrite(path)

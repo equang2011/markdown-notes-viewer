@@ -15,8 +15,9 @@ def is_markdown(filename: str) -> bool:
 
 
 def note_fields(filename: str, text: str) -> dict:
-    """The title/tags/meta/collection/pinned we store for a note, read from its
-    file contents. HTML has no frontmatter, so it can't declare the last two."""
+    """The title/tags/meta/collection/pinned/archived we store for a note, read
+    from its file contents. HTML has no frontmatter, so it can't declare the last
+    three."""
     if is_markdown(filename):
         _, body = frontmatter.split_frontmatter(text)
         fields, _ = frontmatter.parse(
@@ -29,4 +30,5 @@ def note_fields(filename: str, text: str) -> dict:
         "meta": {},
         "collection": None,
         "pinned": False,
+        "archived": False,
     }

@@ -581,6 +581,7 @@ def test_collection_counts(client, upload):
         ],
         "unfiled": 1,
         "total": 4,
+        "archived": 0,
     }
     assert listed(client, collection="__unfiled__") == ["d.md"]
 
@@ -590,6 +591,7 @@ def test_empty_library(client):
         "collections": [],
         "unfiled": 0,
         "total": 0,
+        "archived": 0,
     }
     assert client.get("/tags").json() == []
     assert client.get("/notes", params={"q": "x"}).json() == []

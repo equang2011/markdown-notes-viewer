@@ -1,8 +1,8 @@
 """SQLite index over the note files.
 
 The files in UPLOADS_DIR are the source of truth. Everything here can be rebuilt
-from them, apart from `created_at` and the collection/pin of HTML notes, which
-have nowhere else to live.
+from them, apart from `created_at` and the collection, pin and archive state of
+HTML notes, which have nowhere else to live.
 
 Every call opens its own connection: it's cheap, and no connection is ever
 shared between threads.
@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS notes (
     meta        TEXT NOT NULL DEFAULT '{}', -- JSON object
     size_bytes  INTEGER NOT NULL,
     created_at  TEXT NOT NULL,              -- ISO 8601 UTC
-    updated_at  TEXT NOT NULL
+    updated_at  TEXT NOT NULL,
+    archived    INTEGER NOT NULL DEFAULT 0  -- added in version 2
 );
 
 CREATE TABLE IF NOT EXISTS note_tags (
@@ -58,7 +59,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
 
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 INSERT INTO schema_version (version)
-    SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
+    SELECT 2 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
 """
 
 SORTS = {
@@ -66,6 +67,9 @@ SORTS = {
     "created": "n.created_at DESC",
     "title": "n.title COLLATE NOCASE ASC",
 }
+
+# The values of the `archived` column that each kind of listing covers.
+ARCHIVED_FILTERS = {"exclude": "(0)", "only": "(1)", "include": "(0, 1)"}
 
 # Placed around a search hit by SQLite, then swapped for <mark> after the note
 # text has been escaped. Control characters, so note text can't imitate them.
@@ -97,6 +101,28 @@ def init() -> None:
     with connect() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        version = conn.execute("SELECT version FROM schema_version").fetchone()[0]
+    if version == 1:
+        _migrate_to_2()
+
+
+def _migrate_to_2() -> None:
+    """Add the `archived` column and fill it from files that already say so.
+
+    The version is only bumped at the end, so a run cut short starts over on the
+    next start; every step is safe to repeat.
+    """
+    with connect() as conn:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(notes)")}
+        if "archived" not in columns:
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+            )
+    # Files with no row yet are left to sync_from_disk, which dates them properly
+    # (and may still have their upload dates to import from notes.json).
+    rebuild(UPLOADS_DIR, indexed_only=True)
+    with connect() as conn:
+        conn.execute("UPDATE schema_version SET version = 2")
 
 
 # --- writing -----------------------------------------------------------------
@@ -137,26 +163,33 @@ def _upsert(
         if not touch:
             updated_at = updated_at or old["updated_at"]
 
-    collection, pinned = fields["collection"], fields["pinned"]
+    collection = fields["collection"]
+    pinned, archived = fields["pinned"], fields["archived"]
     if not is_markdown(filename):
         # Not recorded in the file, so the row is the only copy: carry it over.
         if old:
-            collection, pinned = old["collection"], bool(old["pinned"])
+            collection = old["collection"]
+            pinned, archived = bool(old["pinned"]), bool(old["archived"])
         overrides = html_overrides or {}
         if "collection" in overrides:
             collection = (overrides["collection"] or "").strip() or None
         if "pinned" in overrides:
             pinned = bool(overrides["pinned"])
+        if "archived" in overrides:
+            archived = bool(overrides["archived"])
+    # An archived note is never pinned, even if a hand-edited file claims both.
+    pinned = pinned and not archived
 
     conn.execute(
         """
-        INSERT INTO notes (filename, title, collection, pinned, meta,
+        INSERT INTO notes (filename, title, collection, pinned, archived, meta,
                            size_bytes, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (filename) DO UPDATE SET
             title = excluded.title,
             collection = excluded.collection,
             pinned = excluded.pinned,
+            archived = excluded.archived,
             meta = excluded.meta,
             size_bytes = excluded.size_bytes,
             updated_at = excluded.updated_at
@@ -166,6 +199,7 @@ def _upsert(
             fields["title"],
             collection,
             int(pinned),
+            int(archived),
             json.dumps(fields["meta"]),
             len(text.encode("utf-8")),
             created_at or now,
@@ -200,7 +234,7 @@ def upsert(
 
     `created_at` only applies to a new row. `updated_at` defaults to now;
     `touch=False` leaves an existing row's value alone, for changes that aren't
-    edits to the note (pinning, filing, re-indexing).
+    edits to the note (pinning, filing, archiving, re-indexing).
     """
     with connect() as conn:
         # Take the write lock before reading the row we're about to replace.
@@ -234,6 +268,7 @@ def _to_note(row: sqlite3.Row, tags: list[str]) -> dict:
         "meta": json.loads(row["meta"]),
         "collection": row["collection"],
         "pinned": bool(row["pinned"]),
+        "archived": bool(row["archived"]),
         "size_bytes": row["size_bytes"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -273,8 +308,10 @@ def list_notes(
     collection: str | None = None,
     q: str | None = None,
     sort: str = "updated",
+    archived: str = "exclude",
 ) -> list[dict]:
-    """Notes matching every given filter.
+    """Notes matching every given filter. `archived` is a key of
+    ARCHIVED_FILTERS.
 
     A search is ordered by relevance; otherwise pinned notes come first, then
     `sort`.
@@ -282,7 +319,7 @@ def list_notes(
     match = fts_query(q) if q else None
     select = "SELECT n.* FROM notes n"
     order = f"n.pinned DESC, {SORTS.get(sort, SORTS['updated'])}"
-    where: list[str] = []
+    where = [f"n.archived IN {ARCHIVED_FILTERS[archived]}"]
     params: list[str] = []
 
     if match:
@@ -306,10 +343,10 @@ def list_notes(
         where.append("n.collection = ?")
         params.append(collection)
 
-    clause = f" WHERE {' AND '.join(where)}" if where else ""
     with connect() as conn:
         rows = conn.execute(
-            f"{select}{clause} ORDER BY {order}, n.filename", params
+            f"{select} WHERE {' AND '.join(where)} ORDER BY {order}, n.filename",
+            params,
         ).fetchall()
         tags: dict[str, list[str]] = {}
         for t in conn.execute("SELECT filename, tag FROM note_tags ORDER BY position"):
@@ -329,42 +366,58 @@ def list_notes(
     return notes
 
 
-def list_tags(*, excluding: str | None = None) -> list[dict]:
-    """Every tag in use, with how many notes carry it. The note named by
-    `excluding` isn't counted."""
+def list_tags(
+    *, excluding: str | None = None, archived: str = "exclude"
+) -> list[dict]:
+    """Every tag in use, with how many notes carry it. Only notes covered by
+    `archived` count, and never the one named by `excluding`."""
     with connect() as conn:
         rows = conn.execute(
+            "SELECT t.tag, COUNT(*) AS count "
+            "FROM note_tags t JOIN notes n ON n.filename = t.filename "
             # IS NOT, unlike !=, matches every row when nothing is excluded.
-            "SELECT tag, COUNT(*) AS count FROM note_tags WHERE filename IS NOT ? "
-            "GROUP BY tag ORDER BY count DESC, tag",
+            "WHERE t.filename IS NOT ? "
+            f"AND n.archived IN {ARCHIVED_FILTERS[archived]} "
+            "GROUP BY t.tag ORDER BY count DESC, t.tag",
             (excluding,),
         ).fetchall()
     return [dict(row) for row in rows]
 
 
 def known_tags(*, excluding: str | None = None) -> list[str]:
-    """The vocabulary offered to the tagger, most used first.
+    """The vocabulary offered to the tagger, most used first. Archived notes
+    count too: their tags are still the ones to reuse.
 
     Retagging excludes the note itself, so its old tags are only offered if some
     other note uses them too.
     """
-    return [row["tag"] for row in list_tags(excluding=excluding)]
+    tags = list_tags(excluding=excluding, archived="include")
+    return [row["tag"] for row in tags]
 
 
-def list_collections() -> dict:
+def list_collections(archived: str = "exclude") -> dict:
+    """Note counts by collection, for the notes covered by `archived`. The
+    `archived` count in the reply is of every archived note, whatever was asked.
+    """
+    covered = f"archived IN {ARCHIVED_FILTERS[archived]}"
     with connect() as conn:
         rows = conn.execute(
             "SELECT collection, COUNT(*) AS count FROM notes "
-            "WHERE collection IS NOT NULL GROUP BY collection "
+            f"WHERE collection IS NOT NULL AND {covered} GROUP BY collection "
             "ORDER BY collection COLLATE NOCASE, collection"
         ).fetchall()
         totals = conn.execute(
-            "SELECT COUNT(*) AS total, SUM(collection IS NULL) AS unfiled FROM notes"
+            "SELECT COUNT(*) AS total, SUM(collection IS NULL) AS unfiled "
+            f"FROM notes WHERE {covered}"
+        ).fetchone()
+        (put_away,) = conn.execute(
+            "SELECT COUNT(*) FROM notes WHERE archived = 1"
         ).fetchone()
     return {
         "collections": [dict(row) for row in rows],
         "unfiled": totals["unfiled"] or 0,
         "total": totals["total"],
+        "archived": put_away,
     }
 
 
@@ -469,10 +522,18 @@ def sync_from_disk(uploads_dir: Path) -> dict:
     return {"imported": imported, "added": added, "removed": len(stale)}
 
 
-def rebuild(uploads_dir: Path) -> int:
-    """Re-read every file into its row, keeping the row's timestamps."""
+def rebuild(uploads_dir: Path, *, indexed_only: bool = False) -> int:
+    """Re-read every file into its row, keeping the row's timestamps.
+
+    `indexed_only` passes over files that don't have a row yet.
+    """
+    files = _note_files(uploads_dir)
+    if indexed_only:
+        for name in pending_changes(uploads_dir)[0]:
+            del files[name]
+
     count = 0
-    for path in _note_files(uploads_dir).values():
+    for path in files.values():
         with connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             # created_at only applies if the file has no row yet.

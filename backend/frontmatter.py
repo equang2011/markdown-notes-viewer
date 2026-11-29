@@ -10,7 +10,7 @@ A note may begin with a `---` delimited block:
     prereqs: [NP-01, NP-02]
     ---
 
-`title`, `tags`, `collection` and `pinned` are the only keys the app
+`title`, `tags`, `collection`, `pinned` and `archived` are the only keys the app
 understands. Everything else is kept so a note can carry whatever structure it
 likes without the app needing to know what it means. Notes without a block are
 unaffected.
@@ -69,8 +69,8 @@ def _normalize_collection(value) -> str | None:
     return _stringify(value).strip() or None
 
 
-def _is_pinned(value) -> bool:
-    """Strict on purpose: only an explicit yes pins a note."""
+def _is_true(value) -> bool:
+    """Strict on purpose: only an explicit yes pins or archives a note."""
     if isinstance(value, str):
         return value.strip().lower() in TRUE_STRINGS
     return value is True
@@ -152,7 +152,8 @@ def parse(text: str, *, fallback_title: str) -> tuple[dict, str]:
     title = fields.pop("title", None)
     tags = _normalize_tags(fields.pop("tags", None))
     collection = _normalize_collection(fields.pop("collection", None))
-    pinned = _is_pinned(fields.pop("pinned", None))
+    pinned = _is_true(fields.pop("pinned", None))
+    archived = _is_true(fields.pop("archived", None))
     extra = {str(k): _stringify(v) for k, v in fields.items() if v is not None}
 
     return {
@@ -161,4 +162,5 @@ def parse(text: str, *, fallback_title: str) -> tuple[dict, str]:
         "meta": extra,
         "collection": collection,
         "pinned": pinned,
+        "archived": archived,
     }, body
