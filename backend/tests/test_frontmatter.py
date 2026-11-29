@@ -17,6 +17,28 @@ def test_pinned_values_that_do_not(value):
 
 
 @pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("true", True),
+        ("yes", True),
+        ("'1'", True),
+        ("false", False),
+        ("1", False),
+        ("maybe", False),
+        ("[true]", False),
+    ],
+)
+def test_archived_takes_the_same_values_as_pinned(value, expected):
+    fields = parsed(f"archived: {value}")
+    assert fields["archived"] is expected
+    assert "archived" not in fields["meta"]
+
+
+def test_a_note_without_the_key_is_not_archived():
+    assert parsed("title: x")["archived"] is False
+
+
+@pytest.mark.parametrize(
     ("block", "expected"),
     [
         ("collection: '  Work '", "Work"),
