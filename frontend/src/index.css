@@ -360,6 +360,40 @@ h1 {
   cursor: pointer;
 }
 
+/* Looks like the back button, with a taller target for thumbs. */
+.copy-button {
+  display: inline-grid;
+  align-items: center; /* the line with the check mark is a little taller */
+  background: none;
+  border: none;
+  color: #4a7dff;
+  font-size: 1rem;
+  padding: 0.4rem 0;
+  cursor: pointer;
+}
+
+.copy-button > span {
+  grid-area: 1 / 1;
+}
+
+.copy-button > .unseen {
+  visibility: hidden;
+}
+
+.copy-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .delete-button {
   background: #c0392b;
   color: #fff;

@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import DOMPurify from "dompurify";
-import { fetchNote, deleteNote, patchNote, LockedError } from "../api";
+import {
+  fetchNote,
+  fetchRawNote,
+  deleteNote,
+  patchNote,
+  LockedError,
+} from "../api";
+import { copyText } from "../clipboard";
+
+const COPIED_MS = 2000;
 
 function isHtmlFilename(filename) {
   const name = filename.toLowerCase();
@@ -39,6 +48,23 @@ function NoteHeader({ note, onSelectTag }) {
         </dl>
       )}
     </div>
+  );
+}
+
+// Both labels occupy the same spot, so the button keeps its width and its
+// neighbours don't move when it changes.
+function CopyButton({ label, copied, disabled, onClick }) {
+  return (
+    <>
+      <button className="copy-button" onClick={onClick} disabled={disabled}>
+        <span className={copied ? "unseen" : ""}>{label}</span>
+        <span className={copied ? "" : "unseen"}>Copied ✓</span>
+      </button>
+      {/* Screen readers don't reliably announce changes inside a button. */}
+      <span className="visually-hidden" role="status">
+        {copied ? "Copied" : ""}
+      </span>
+    </>
   );
 }
 
@@ -89,7 +115,14 @@ export default function NoteDetail({
   const [note, setNote] = useState(null);
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState(false);
+  // The whole file of a markdown note, fetched ahead of any tap on Copy.
+  // undefined while the first request is out, null if it failed.
+  const [rawText, setRawText] = useState(undefined);
+  // When the last copy succeeded, while the button still says so.
+  const [copiedAt, setCopiedAt] = useState(null);
   const saves = useRef(Promise.resolve());
+  const htmlBody = useRef(null);
+  const isHtml = isHtmlFilename(filename);
 
   function fail(e) {
     if (e instanceof LockedError) onLocked();
@@ -105,10 +138,37 @@ export default function NoteDetail({
         setError("");
       })
       .catch((e) => !stale && fail(e));
+    if (!isHtml) {
+      // No error shown on failure (a note that isn't UTF-8, say): Copy falls
+      // back to the text on the page.
+      fetchRawNote(filename)
+        .then(({ content }) => !stale && setRawText(content))
+        .catch(() => !stale && setRawText(null));
+    }
     return () => {
       stale = true;
     };
   }, [filename, revision]);
+
+  useEffect(() => {
+    if (copiedAt === null) return;
+    const timer = setTimeout(() => setCopiedAt(null), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copiedAt]);
+
+  // Nothing may be awaited before copyText: mobile Safari only allows a clipboard
+  // write started directly by the tap. So the text must already be in memory.
+  function handleCopy() {
+    // A markdown note is copied as stored, frontmatter included. An HTML note is
+    // copied as the words on screen, never its source.
+    const text = isHtml ? htmlBody.current.innerText : rawText ?? note.content;
+    copyText(text.replace(/\r\n?/g, "\n")).then((copied) => {
+      setCopiedAt(copied ? Date.now() : null);
+      setError(
+        copied ? "" : "Couldn't copy. Select the text and copy it manually."
+      );
+    });
+  }
 
   // Queued, so changes apply in the order they were made.
   function patch(changes) {
@@ -157,6 +217,13 @@ export default function NoteDetail({
             Edit
           </button>
         )}
+        <CopyButton
+          label={isHtml ? "Copy text" : "Copy as Markdown"}
+          copied={copiedAt !== null}
+          // Also waits for the raw file, or a quick tap would miss frontmatter.
+          disabled={!note || (!isHtml && rawText === undefined)}
+          onClick={handleCopy}
+        />
         {note && (
           <button
             className={`pin-toggle pin-button ${note.pinned ? "pinned" : ""}`}
@@ -186,6 +253,7 @@ export default function NoteDetail({
       {note && <NoteHeader note={note} onSelectTag={onSelectTag} />}
       {note && isHtmlFilename(note.filename) && (
         <article
+          ref={htmlBody}
           className="markdown-body"
           dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(note.content) }}
         />
