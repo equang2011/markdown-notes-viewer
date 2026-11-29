@@ -32,7 +32,8 @@ export default function Sidebar({
 }) {
   // Only matters on narrow screens; wider ones always show the panel.
   const [open, setOpen] = useState(false);
-  const filtering = filters.tag !== null || filters.collection !== null;
+  const filtering =
+    filters.tag !== null || filters.collection !== null || filters.archived;
 
   return (
     <aside className="sidebar">
@@ -81,6 +82,23 @@ export default function Sidebar({
             );
           })}
         </ul>
+        <div className="archived-entry">
+          <button
+            className={`collection-item ${filters.archived ? "active" : ""}`}
+            aria-pressed={filters.archived}
+            // The other view may not have this tag or collection.
+            onClick={() =>
+              onFilter({
+                archived: !filters.archived,
+                tag: null,
+                collection: null,
+              })
+            }
+          >
+            <span className="collection-name">Archived</span>
+            <span className="collection-count">{collections.archived}</span>
+          </button>
+        </div>
 
         {(tags.length > 0 || filters.tag !== null) && (
           <h2 className="sidebar-heading">Tags</h2>

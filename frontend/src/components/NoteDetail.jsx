@@ -8,6 +8,7 @@ import {
   patchNote,
   LockedError,
 } from "../api";
+import { archiveToast } from "../archive";
 import { copyText } from "../clipboard";
 
 const COPIED_MS = 2000;
@@ -111,6 +112,7 @@ export default function NoteDetail({
   onSelectTag,
   onChanged,
   onLocked,
+  showToast,
 }) {
   const [note, setNote] = useState(null);
   const [error, setError] = useState("");
@@ -121,6 +123,9 @@ export default function NoteDetail({
   // When the last copy succeeded, while the button still says so.
   const [copiedAt, setCopiedAt] = useState(null);
   const saves = useRef(Promise.resolve());
+  // The note as the server last described it. Queued changes read this, as
+  // `note` may not have caught up with the change before.
+  const latest = useRef(null);
   const htmlBody = useRef(null);
   const isHtml = isHtmlFilename(filename);
 
@@ -134,6 +139,7 @@ export default function NoteDetail({
     fetchNote(filename)
       .then((loaded) => {
         if (stale) return;
+        latest.current = loaded;
         setNote(loaded);
         setError("");
       })
@@ -170,17 +176,32 @@ export default function NoteDetail({
     });
   }
 
-  // Queued, so changes apply in the order they were made.
-  function patch(changes) {
+  // Queued, so changes apply in the order they were made. `onSaved` is given the
+  // note as it was just before this change.
+  function patch(changes, onSaved) {
     saves.current = saves.current.then(async () => {
+      const before = latest.current;
       try {
         const updated = await patchNote(filename, changes);
+        latest.current = { ...latest.current, ...updated };
         setNote((current) => current && { ...current, ...updated });
         setError("");
         onChanged();
+        onSaved?.(before);
       } catch (e) {
         fail(e);
       }
+    });
+  }
+
+  function setArchived(archived, byKeyboard) {
+    patch({ archived }, (before) => {
+      // Pressed twice before the first reply: the first toast stands.
+      if (before.archived === archived) return;
+      showToast({
+        ...archiveToast(before, { showToast, onChanged, onLocked }),
+        takeFocus: byKeyboard,
+      });
     });
   }
 
@@ -224,14 +245,22 @@ export default function NoteDetail({
           disabled={!note || (!isHtml && rawText === undefined)}
           onClick={handleCopy}
         />
-        {note && (
-          <button
-            className={`pin-toggle pin-button ${note.pinned ? "pinned" : ""}`}
-            aria-pressed={note.pinned}
-            onClick={() => patch({ pinned: !note.pinned })}
-          >
-            {note.pinned ? "★ Pinned" : "☆ Pin"}
-          </button>
+        {note && !note.archived && (
+          <>
+            <button
+              className={`pin-toggle pin-button ${note.pinned ? "pinned" : ""}`}
+              aria-pressed={note.pinned}
+              onClick={() => patch({ pinned: !note.pinned })}
+            >
+              {note.pinned ? "★ Pinned" : "☆ Pin"}
+            </button>
+            <button
+              className="archive-button"
+              onClick={(e) => setArchived(true, e.detail === 0)}
+            >
+              Archive
+            </button>
+          </>
         )}
         <button
           className="delete-button"
@@ -243,6 +272,17 @@ export default function NoteDetail({
       </div>
       {error && <p className="error">{error}</p>}
       {!note && !error && <p>Loading...</p>}
+      {note?.archived && (
+        <div className="archived-banner">
+          <span>This note is archived.</span>
+          <button
+            className="archive-button"
+            onClick={(e) => setArchived(false, e.detail === 0)}
+          >
+            Unarchive
+          </button>
+        </div>
+      )}
       {note && (
         <CollectionPicker
           value={note.collection ?? ""}

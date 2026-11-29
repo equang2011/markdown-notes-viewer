@@ -42,20 +42,39 @@ export function login(pin) {
   return request("/auth/login", jsonBody("POST", { pin }), "Login failed");
 }
 
-export function fetchNotes({ tag, collection, q, sort } = {}) {
+// Leaves out anything unset, so the server's default applies.
+function withQuery(path, values) {
   const params = new URLSearchParams();
-  for (const [key, value] of Object.entries({ tag, collection, q, sort })) {
+  for (const [key, value] of Object.entries(values)) {
     if (value) params.set(key, value);
   }
-  return request(`/notes?${params}`, undefined, "Failed to load notes");
+  return `${path}?${params}`;
 }
 
-export function fetchTags() {
-  return request("/tags", undefined, "Failed to load tags");
+// In these three, `archived` says which notes to cover: "exclude" (the server's
+// default), "only" or "include".
+export function fetchNotes({ tag, collection, q, sort, archived } = {}) {
+  return request(
+    withQuery("/notes", { tag, collection, q, sort, archived }),
+    undefined,
+    "Failed to load notes"
+  );
 }
 
-export function fetchCollections() {
-  return request("/collections", undefined, "Failed to load collections");
+export function fetchTags({ archived } = {}) {
+  return request(
+    withQuery("/tags", { archived }),
+    undefined,
+    "Failed to load tags"
+  );
+}
+
+export function fetchCollections({ archived } = {}) {
+  return request(
+    withQuery("/collections", { archived }),
+    undefined,
+    "Failed to load collections"
+  );
 }
 
 export function fetchNote(filename) {
@@ -91,10 +110,10 @@ export function saveNote(filename, content, baseHash) {
 }
 
 // Only the keys given are changed; `collection: null` unfiles the note.
-export function patchNote(filename, { collection, pinned }) {
+export function patchNote(filename, { collection, pinned, archived }) {
   return request(
     notePath(filename),
-    jsonBody("PATCH", { collection, pinned }),
+    jsonBody("PATCH", { collection, pinned, archived }),
     "Update failed"
   );
 }

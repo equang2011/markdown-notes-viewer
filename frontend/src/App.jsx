@@ -4,6 +4,7 @@ import NotesList from "./components/NotesList.jsx";
 import NoteDetail from "./components/NoteDetail.jsx";
 import NoteEditor from "./components/NoteEditor.jsx";
 import LockScreen from "./components/LockScreen.jsx";
+import Toast from "./components/Toast.jsx";
 import {
   fetchAuthStatus,
   fetchCollections,
@@ -17,7 +18,8 @@ const SEARCH_DELAY_MS = 250;
 const EMPTY_LIBRARY = {
   notes: null, // null until the first load
   tags: [],
-  collections: { collections: [], unfiled: 0, total: 0 },
+  collections: { collections: [], unfiled: 0, total: 0, archived: 0 },
+  archived: false, // whether these came from the Archived view
 };
 
 function useDebounced(value, delay) {
@@ -36,6 +38,7 @@ export default function App() {
     tag: null,
     collection: null,
     sort: "updated",
+    archived: false, // true shows the Archived view
   });
   // `session` goes up on every navigation, so each visit to the editor starts
   // fresh while the first save of a new note keeps the same editor.
@@ -46,9 +49,18 @@ export default function App() {
   const [lock, setLock] = useState(null);
   const [unlocked, setUnlocked] = useState(false);
   const [hasUnlocked, setHasUnlocked] = useState(false);
+  const [toast, setToast] = useState(null);
+  const toastCount = useRef(0);
   const unsaved = useRef(false);
   const q = useDebounced(filters.q, SEARCH_DELAY_MS);
-  const { tag, collection, sort } = filters;
+  const { tag, collection, sort, archived } = filters;
+
+  // One at a time: a new toast replaces the old one, whose action is dropped.
+  const showToast = useCallback((next) => {
+    toastCount.current += 1;
+    setToast({ ...next, id: toastCount.current });
+  }, []);
+  const dismissToast = useCallback(() => setToast(null), []);
 
   const handleUnlocked = useCallback(() => {
     setUnlocked(true);
@@ -77,14 +89,16 @@ export default function App() {
   useEffect(() => {
     if (!unlocked) return;
     let stale = false; // a slower, older request must not overwrite a newer one
+    // The list and the sidebar's counts cover the same notes.
+    const scope = { archived: archived ? "only" : "exclude" };
     Promise.all([
-      fetchNotes({ q, tag, collection, sort }),
-      fetchTags(),
-      fetchCollections(),
+      fetchNotes({ q, tag, collection, sort, ...scope }),
+      fetchTags(scope),
+      fetchCollections(scope),
     ])
       .then(([notes, tags, collections]) => {
         if (stale) return;
-        setLibrary({ notes, tags, collections });
+        setLibrary({ notes, tags, collections, archived });
         setError("");
       })
       .catch((e) => {
@@ -95,7 +109,7 @@ export default function App() {
     return () => {
       stale = true;
     };
-  }, [unlocked, q, tag, collection, sort, revision, handleLocked]);
+  }, [unlocked, q, tag, collection, sort, archived, revision, handleLocked]);
 
   const reload = useCallback(() => setRevision((r) => r + 1), []);
   const setUnsaved = useCallback((value) => {
@@ -137,6 +151,13 @@ export default function App() {
     (c) => c.collection
   );
   const filtering = q.trim() || tag || collection;
+  let emptyMessage = "No notes yet. Write one or upload a file.";
+  if (filtering) emptyMessage = "No notes match.";
+  if (archived) {
+    emptyMessage = filtering
+      ? "No archived notes match."
+      : "No archived notes.";
+  }
 
   return (
     <>
@@ -156,12 +177,14 @@ export default function App() {
             onUploaded={reload}
             onLocked={handleLocked}
           />
-          <main className="main">
+          {/* Extra room below, so the toast never hides the end of the page. */}
+          <main className={toast ? "main with-toast" : "main"}>
             {error && <p className="error">{error}</p>}
 
             {view.mode === "list" && (
               <>
                 <div className="list-toolbar">
+                  {archived && <h2 className="list-heading">Archived</h2>}
                   {q.trim() ? (
                     <span>Sorted by relevance</span>
                   ) : (
@@ -178,7 +201,8 @@ export default function App() {
                     </label>
                   )}
                 </div>
-                {library.notes === null ? (
+                {/* Never one view's notes under the other's heading. */}
+                {library.notes === null || library.archived !== archived ? (
                   !error && <p className="empty">Loading…</p>
                 ) : (
                   <NotesList
@@ -188,11 +212,8 @@ export default function App() {
                     }
                     onChanged={reload}
                     onLocked={handleLocked}
-                    emptyMessage={
-                      filtering
-                        ? "No notes match."
-                        : "No notes yet. Write one or upload a file."
-                    }
+                    showToast={showToast}
+                    emptyMessage={emptyMessage}
                   />
                 )}
               </>
@@ -211,6 +232,7 @@ export default function App() {
                 onSelectTag={(selected) => changeFilters({ tag: selected })}
                 onChanged={reload}
                 onLocked={handleLocked}
+                showToast={showToast}
               />
             )}
 
@@ -238,6 +260,9 @@ export default function App() {
             )}
           </main>
         </div>
+        {/* Here so it outlives list reloads, and is hidden with the rest while
+            the site is locked. */}
+        <Toast toast={toast} onDismiss={dismissToast} />
       </div>
     </>
   );
