@@ -58,6 +58,8 @@ minutes: 75
   out for "Unfiled".
 - `pinned` keeps the note at the top of the list. `true`, `yes` and `"1"` pin
   it; anything else doesn't.
+- `archived` hides the note without deleting it (see below). It takes the same
+  values as `pinned`.
 - **Any other key is kept** and shown as a small field table on the note page.
   The app doesn't interpret these, so a note can carry whatever structure it
   wants (lesson prerequisites, ticket IDs, status) without a schema change.
@@ -65,13 +67,22 @@ minutes: 75
 Notes without a block work exactly as before, as do malformed blocks — they're
 left as ordinary content. The block is stripped when the note is rendered but
 stays in the stored file, which remains the source of truth. The editor shows
-the whole file, block included. Pinning or filing a note from the app rewrites
-its block, which keeps every key but drops YAML comments and may reformat
-values. Frontmatter is parsed for `.md` only, not `.html`.
+the whole file, block included. Pinning, filing or archiving a note from the app
+rewrites its block, which keeps every key but drops YAML comments and may
+reformat values. Frontmatter is parsed for `.md` only, not `.html`.
 
-If a note's file changed after you opened it (an edit, retag, pin or move between
-collections), saving is refused and the editor offers to reload; your text stays
-in the box until you do.
+**Archiving** puts a note away, and is always reversible. An archived note is
+left out of the list, search and the sidebar's collection and tag counts; the
+**Archived** entry in the sidebar shows those notes instead, with search and
+counts of their own. Archiving unpins, and an archived note can't be pinned. It
+doesn't change the updated date, so an unarchived note returns to its old place.
+It needs no password, and the note can still be opened, copied, edited, retagged
+and deleted. `.md` notes record it as `archived: true`; `.html` notes keep it in
+the database only. The automatic tagger still reuses archived notes' tags.
+
+If a note's file changed after you opened it (an edit, retag, pin, archive or
+move between collections), saving is refused and the editor offers to reload;
+your text stays in the box until you do.
 
 ## Automatic tagging
 
@@ -123,8 +134,9 @@ rebuilt from the files. Only what the files don't record is lost:
 
 - each note's created date, which becomes the file's modification time (the
   updated date comes from that too);
-- the collection and pin of **`.html` notes**, which have no frontmatter, so
-  they exist only in the database. Markdown notes keep theirs in the file.
+- the collection, pin and archived state of **`.html` notes**, which have no
+  frontmatter, so they exist only in the database. Markdown notes keep theirs in
+  the file.
 
 On startup the app indexes files it hasn't seen and forgets files that are gone.
 It doesn't notice a file that was changed by hand; for that, or after an
@@ -160,7 +172,7 @@ The `Dockerfile` builds the frontend and serves it from FastAPI as one container
 
 To keep strangers out, set `SITE_PASSWORD` to a PIN of **digits only** (6 recommended). Visitors see a phone-style keypad lock screen; a correct PIN sets a 30-day session cookie. The data routes (`/notes`, `/tags`, `/collections`) are refused without the cookie, and 5 wrong guesses lock that address out for a minute. Unset, the site is open. Changing the PIN signs everyone out. `DELETE_PASSWORD` additionally gates deleting and retagging.
 
-**Set `SITE_PASSWORD` on any public deployment.** Editing, pinning and filing need no `DELETE_PASSWORD`, so on an open site anyone can overwrite your notes.
+**Set `SITE_PASSWORD` on any public deployment.** Editing, pinning, filing and archiving need no `DELETE_PASSWORD`, so on an open site anyone can overwrite your notes.
 
 For local dev leave `SITE_PASSWORD` unset: the Vite dev server and backend are on different origins, so the cookie won't be sent.
 
