@@ -357,9 +357,11 @@ async def retag_note(filename: str, password: str = Query(...)):
     fields, body = frontmatter.split_frontmatter(read_for_rewrite(path))
 
     # Keep any fields the note already declares; only tags are replaced, and the
-    # title is filled in only if the note doesn't have one.
+    # title is filled in only if the note has neither one nor a heading (see
+    # autotag).
     fields["tags"] = suggestion["tags"]
-    if not fields.get("title") and suggestion["title"]:
+    has_title = fields.get("title") or titles.from_markdown(body)
+    if not has_title and suggestion["title"]:
         fields["title"] = suggestion["title"]
     text = frontmatter.dump(fields, body)
 

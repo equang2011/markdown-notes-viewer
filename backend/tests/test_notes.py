@@ -282,6 +282,46 @@ def test_retag_replaces_tags(client, upload, tagger_returns):
     assert calls[-1][1] == ["elsewhere", "shared"]
 
 
+@pytest.mark.parametrize("block", ["", "---\ntags: [old]\n---\n\n"])
+def test_retag_lets_a_heading_win_over_the_model_title(
+    client, upload, tagger_returns, uploads, block
+):
+    upload("a.md", f"{block}# Mine\n\nbody\n")
+    tagger_returns({"title": "From model", "tags": ["new"]})
+
+    note = client.post(f"/notes/a.md/retag?password={PASSWORD}").json()
+
+    assert (note["title"], note["tags"]) == ("Mine", ["new"])
+    assert (uploads / "a.md").read_text() == (
+        "---\ntags: [new]\n---\n\n# Mine\n\nbody\n"
+    )
+
+
+def test_retag_keeps_a_title_line_the_note_already_has(
+    client, upload, tagger_returns
+):
+    upload("a.md", "---\ntitle: Chosen\n---\n\n# Heading\n")
+    tagger_returns({"title": "From model", "tags": ["new"]})
+
+    note = client.post(f"/notes/a.md/retag?password={PASSWORD}").json()
+
+    assert note["title"] == "Chosen"
+
+
+def test_retag_sees_a_heading_added_while_tagging(
+    client, upload, tagger_returns, uploads
+):
+    upload("a.md", "no heading yet\n")
+    tagger_returns(
+        {"title": "From model", "tags": ["new"]},
+        during=lambda: (uploads / "a.md").write_text("# Added\n"),
+    )
+
+    note = client.post(f"/notes/a.md/retag?password={PASSWORD}").json()
+
+    assert note["title"] == "Added"
+
+
 def test_retag_vocabulary_is_ordered_by_use_in_other_notes(
     client, upload, tagger_returns
 ):
