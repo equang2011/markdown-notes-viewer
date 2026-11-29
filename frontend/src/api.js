@@ -80,12 +80,12 @@ export function composeNote(content, collection) {
   );
 }
 
-// `baseUpdatedAt` is the note's `updated_at` when its text was loaded or last
-// saved. The server refuses the save if it has moved on.
-export function saveNote(filename, content, baseUpdatedAt) {
+// `baseHash` is the `hash` that came with the text when it was loaded or last
+// saved. The server refuses the save if the file has changed since.
+export function saveNote(filename, content, baseHash) {
   return request(
     notePath(filename),
-    jsonBody("PUT", { content, base_updated_at: baseUpdatedAt }),
+    jsonBody("PUT", { content, base_hash: baseHash }),
     "Save failed"
   );
 }

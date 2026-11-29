@@ -39,8 +39,8 @@ export default function NoteEditor({
   const [reloading, setReloading] = useState(false);
   const [tab, setTab] = useState("write"); // narrow screens show one pane
   const inFlight = useRef(false);
-  // The `updated_at` of the version being edited, sent with every save.
-  const baseUpdatedAt = useRef(null);
+  // The hash of the file version being edited, sent with every save.
+  const baseHash = useRef(null);
   const dirty = loaded && text !== savedText;
 
   function fail(e) {
@@ -49,11 +49,11 @@ export default function NoteEditor({
   }
 
   // Replaces the text with what the server holds.
-  function show({ content, updated_at }) {
+  function show({ content, hash }) {
     // A textarea reports \n line endings; match it so an untouched note
     // doesn't look edited.
     const normalized = content.replace(/\r\n?/g, "\n");
-    baseUpdatedAt.current = updated_at;
+    baseHash.current = hash;
     setText(normalized);
     setSavedText(normalized);
     setLoaded(true);
@@ -92,8 +92,8 @@ export default function NoteEditor({
         setLoaded(false);
         onCreated(note.filename);
       } else {
-        const note = await saveNote(filename, sent, baseUpdatedAt.current);
-        baseUpdatedAt.current = note.updated_at;
+        const note = await saveNote(filename, sent, baseHash.current);
+        baseHash.current = note.hash;
         setSavedText(sent);
       }
       setJustSaved(true);

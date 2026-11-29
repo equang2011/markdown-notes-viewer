@@ -1,5 +1,7 @@
 """Creating, reading, editing, organizing and deleting notes through the API."""
 
+import hashlib
+
 import pytest
 from conftest import PASSWORD, tick
 
@@ -18,10 +20,10 @@ def save(client, filename: str, content: str, base: str | None = None):
     """Save as the editor does: against the version it loaded (by default, the
     current one)."""
     if base is None:
-        base = raw(client, filename)["updated_at"]
+        base = raw(client, filename)["hash"]
     return client.put(
         f"/notes/{filename}",
-        json={"content": content, "base_updated_at": base},
+        json={"content": content, "base_hash": base},
     )
 
 
@@ -42,7 +44,7 @@ def test_upload_is_listed_and_read_with_and_without_frontmatter(client, upload):
     assert raw(client, "shapes.md") == {
         "filename": "shapes.md",
         "content": text,
-        "updated_at": note["updated_at"],
+        "hash": hashlib.sha256(text.encode()).hexdigest(),
     }
 
 
@@ -105,7 +107,7 @@ def test_only_indexed_names_reach_the_disk(client, uploads, path):
     (uploads.parent / "secret").write_text("secret")
     (uploads.parent / "secret.md").write_text("secret")
     assert client.get(path).status_code == 404
-    body = {"content": "x", "base_updated_at": "x"}
+    body = {"content": "x", "base_hash": "x"}
     assert client.put(path, json=body).status_code in (404, 405)
     assert (uploads.parent / "secret.md").read_text() == "secret"
 
@@ -358,23 +360,20 @@ def test_edit_with_unparseable_frontmatter_is_saved_as_text(client, upload):
     assert response.status_code == 200
 
 
-def test_each_save_returns_the_version_to_save_against_next(client, upload):
+def test_each_save_returns_the_hash_to_save_against_next(client, upload, uploads):
     upload("a.md", "# A\n")
-    opened = raw(client, "a.md")["updated_at"]
-    tick()
 
-    first = save(client, "a.md", "# One\n", base=opened).json()
-    tick()
-    second = save(client, "a.md", "# Two\n", base=first["updated_at"])
+    first = save(client, "a.md", "# One\n").json()
+    second = save(client, "a.md", "# Two\n", base=first["hash"])
 
     assert second.status_code == 200
-    assert raw(client, "a.md")["updated_at"] == second.json()["updated_at"]
+    written = hashlib.sha256((uploads / "a.md").read_bytes()).hexdigest()
+    assert second.json()["hash"] == raw(client, "a.md")["hash"] == written
 
 
 def test_a_stale_save_is_refused_and_changes_nothing(client, upload, uploads):
     upload("a.md", "# A\n")
-    opened = raw(client, "a.md")["updated_at"]
-    tick()
+    opened = raw(client, "a.md")["hash"]
     save(client, "a.md", "# From the phone\n", base=opened)
 
     response = save(client, "a.md", "# From the laptop\n", base=opened)
@@ -386,15 +385,62 @@ def test_a_stale_save_is_refused_and_changes_nothing(client, upload, uploads):
     assert listed(client, q="laptop") == []
 
 
+@pytest.mark.parametrize(
+    ("block", "change"),
+    [
+        ("", {"pinned": True}),
+        ("---\npinned: true\n---\n\n", {"pinned": False}),
+        ("", {"collection": "Work"}),
+        ("---\ncollection: Work\n---\n\n", {"collection": None}),
+    ],
+    ids=["pin", "unpin", "file", "unfile"],
+)
+def test_organizing_elsewhere_makes_an_open_editor_stale(
+    client, upload, uploads, block, change
+):
+    upload("a.md", f"{block}# A\n")
+    opened = raw(client, "a.md")["hash"]
+    client.patch("/notes/a.md", json=change)
+    organized = (uploads / "a.md").read_bytes()
+
+    assert save(client, "a.md", "# Old copy\n", base=opened).status_code == 409
+    assert (uploads / "a.md").read_bytes() == organized
+
+
 def test_a_retag_makes_an_open_editor_stale(client, upload, tagger_returns, uploads):
     upload("a.md", "# A\n")
-    opened = raw(client, "a.md")["updated_at"]
+    opened = raw(client, "a.md")["hash"]
     tagger_returns({"title": None, "tags": ["new"]})
-    tick()
     client.post(f"/notes/a.md/retag?password={PASSWORD}")
 
     assert save(client, "a.md", "# Old copy\n", base=opened).status_code == 409
     assert "tags: [new]" in (uploads / "a.md").read_text()
+
+
+def test_a_file_changed_by_hand_makes_an_open_editor_stale(client, upload, uploads):
+    upload("a.md", "# A\n")
+    opened = raw(client, "a.md")["hash"]
+    (uploads / "a.md").write_text("# By hand\n")
+
+    assert save(client, "a.md", "# Old copy\n", base=opened).status_code == 409
+    assert (uploads / "a.md").read_text() == "# By hand\n"
+
+
+def test_a_patch_that_changes_nothing_leaves_the_editor_current(client, upload):
+    upload("a.md", "# A\n")
+    opened = raw(client, "a.md")["hash"]
+    client.patch("/notes/a.md", json={"pinned": False, "collection": None})
+
+    assert save(client, "a.md", "# B\n", base=opened).status_code == 200
+
+
+def test_a_note_with_windows_line_endings_can_be_saved(client, upload):
+    # The editor is sent \n line endings, but the hash is of the file as stored.
+    upload("a.md", b"# A\r\n\r\nbody\r\n")
+    opened = raw(client, "a.md")
+
+    assert opened["content"] == "# A\n\nbody\n"
+    assert save(client, "a.md", "# B\n", base=opened["hash"]).status_code == 200
 
 
 def test_a_save_must_say_which_version_it_edits(client, upload, uploads):

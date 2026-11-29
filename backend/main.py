@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import tempfile
@@ -52,7 +53,7 @@ class ComposeBody(BaseModel):
 
 class EditBody(BaseModel):
     content: str
-    base_updated_at: str  # the note's `updated_at` when the editor loaded it
+    base_hash: str  # the `hash` of the file the editor's text came from
 
 
 class PatchBody(BaseModel):
@@ -169,6 +170,11 @@ def encode_text(text: str) -> bytes:
         )
 
 
+def content_hash(data: bytes) -> str:
+    """Identifies one version of a note file, however it came to change."""
+    return hashlib.sha256(data).hexdigest()
+
+
 def create_note(name: str, text: str, data: bytes) -> dict:
     """Store a new note: the file first, then the index."""
     path = unique_path(name)
@@ -269,11 +275,11 @@ async def get_note(filename: str):
 @app.get("/notes/{filename}/raw")
 async def get_raw_note(filename: str):
     """The whole file, frontmatter included. This is what the editor loads."""
-    note, path = find_note(filename)
+    _, path = find_note(filename)
     return {
         "filename": filename,
+        "hash": content_hash(path.read_bytes()),
         "content": read_for_rewrite(path),
-        "updated_at": note["updated_at"],
     }
 
 
@@ -282,21 +288,24 @@ async def edit_note(filename: str, body: EditBody):
     """Replace a markdown note's file. Never auto-tags: the author is in charge
     of the frontmatter once the note exists.
 
-    Refused with a 409 if the note was edited or retagged since the editor loaded
-    it. Nothing is awaited between that check and the write, so with one process
-    no other request can slip in between.
+    Refused with a 409 if the file changed since the editor loaded it: an edit, a
+    retag, a pin or a move between collections. Nothing is awaited between that
+    check and the write, so with one process no other request can slip in between.
+
+    The reply carries the new `hash`, for the editor's next save.
     """
-    note, path = find_note(filename)
+    _, path = find_note(filename)
     if not is_markdown(filename):
         raise HTTPException(status_code=400, detail="Only .md notes can be edited")
-    if body.base_updated_at != note["updated_at"]:
+    if body.base_hash != content_hash(path.read_bytes()):
         raise HTTPException(
             status_code=409, detail="This note changed since you opened it"
         )
 
-    write_file_atomic(path, encode_text(body.content))
+    data = encode_text(body.content)
+    write_file_atomic(path, data)
     db.upsert(filename, body.content)
-    return db.get(filename)
+    return {**db.get(filename), "hash": content_hash(data)}
 
 
 @app.patch("/notes/{filename}")
